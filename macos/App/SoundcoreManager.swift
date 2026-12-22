@@ -514,7 +514,32 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         prepareIdleCapture()
     }
 
+    var microphoneActive: Bool { capture != nil }
+
+    func setSystemInput(_ enabled: Bool) {
+        guard enabled else { stopStream(); return }
+        guard let route = AudioRoute.current() else { reportSystemInputFailure(); return }
+        startStream(to: route)
+    }
+
+    func testMicrophone() {
+        guard !SiriBridge.shared.armed, ready, !microphoneActive else { return }
+        do {
+            _ = try makeCapture { _ in }
+            let token = session
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard let self, self.session == token else { return }
+                self.stopStream()
+            }
+        } catch { self.error = "Unable to test Soundcore Work." }
+    }
+
     func startStream(to device: AudioRoute) {
+        guard !SiriBridge.shared.armed else {
+            error = "Stop the Siri Remote microphone first."
+            return
+        }
         guard ready, capture == nil else { return }
         do {
             let output = try VirtualMicrophone(device: device)

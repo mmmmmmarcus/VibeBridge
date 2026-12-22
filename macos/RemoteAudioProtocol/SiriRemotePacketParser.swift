@@ -259,7 +259,7 @@ public struct SiriRemotePacketParser {
         session.firstSequence = first
         defer { oldVoiceSessions[handle] = session }
         if bytes[3] == 0x10, bytes[4] == 0x10, session.releaseLimit != nil {
-            // Siri was pressed again during the flush: the dictation session continues.
+            // Siri was pressed again during the flush: the voice session continues.
             session.releaseLimit = nil
             if session.trimmed {
                 session.trimmed = false

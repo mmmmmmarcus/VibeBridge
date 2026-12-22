@@ -14,7 +14,7 @@ final class Capture: NSObject, CaptureService, @unchecked Sendable {
 
     init(connection: NSXPCConnection) { self.connection = connection }
 
-    func start(glassTail: Double, aluminumTail: Double, reply: @escaping @Sendable (Bool) -> Void) {
+    func start(remoteLabels: [String], glassTail: Double, aluminumTail: Double, reply: @escaping @Sendable (Bool) -> Void) {
         queue.async { [self] in
             guard !closed, process == nil, let executable = Self.packetLogger(),
                   let sink = connection?.remoteObjectProxy as? VoiceSink else {
@@ -35,11 +35,17 @@ final class Capture: NSObject, CaptureService, @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async {
                 var records = LiveRecords(start: start)
                 var parser = SiriRemotePacketParser { $0 == .siriGlass ? glassTail : aluminumTail }
+                let labels = Set(remoteLabels)
+                var controls = PacketLoggerButtonParser()
+                let encoder = JSONEncoder()
                 var ready = false
                 let reader = output.fileHandleForReading
                 while let bytes = try? reader.read(upToCount: 16384), !bytes.isEmpty {
                     records.consume(bytes) { line in
                         if !ready { ready = true; reply(true) }
+                        for event in controls.controls(line: line, labels: labels, now: Date()) {
+                            if let payload = try? encoder.encode(event) { sink.control(payload) }
+                        }
                         for event in parser.events(from: line) {
                             switch event {
                             case .started: sink.began(device: parser.currentDevice.rawValue)

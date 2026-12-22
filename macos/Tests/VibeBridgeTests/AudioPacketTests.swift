@@ -111,7 +111,7 @@ final class AudioPacketTests: XCTestCase {
         XCTAssertEqual(feed([0x1B, 0x23, 0, 0, 0x10], at: 13), [.started])
     }
 
-    func testOldRemotePressDuringTheFlushContinuesTheDictationSession() {
+    func testOldRemotePressDuringTheFlushContinuesTheVoiceSession() {
         var parser = SiriRemotePacketParser()
         let packet: [UInt8] = [0xB8] + Array(1...40)
         func feed(_ payload: [UInt8], at time: TimeInterval) -> [VoiceEvent] {

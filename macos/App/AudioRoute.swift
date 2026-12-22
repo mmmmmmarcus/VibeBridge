@@ -9,7 +9,6 @@ struct AudioRoute: Equatable {
     static func preferred(_ available: [Self]) -> Self? {
         let routes = [
             Self(name: "VibeBridge", uid: "VibeBridge_UID"),
-            Self(name: "vvhisper", uid: "vvhisper_UID"),
             Self(name: "BlackHole 2ch", uid: "BlackHole2ch_UID")
         ]
         for route in routes where available.contains(route) { return route }

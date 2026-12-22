@@ -1,55 +1,76 @@
 # VibeBridge 0.1.0
 
-VibeBridge is a menu-bar utility for Apple Silicon Macs running macOS 27 or later.
-It sends live audio from a Siri Remote or Soundcore Work to a virtual microphone.
-Choose that microphone in the receiving app. Speech recognition, editing and
-text insertion stay with the app you use.
+VibeBridge is a menu-bar app for Apple Silicon Macs running macOS 27 or later.
+It connects a Siri Remote or Soundcore Work to a virtual microphone, maps
+remote buttons to shortcuts, and accepts typed Computer Use commands.
+For speech recognition and transcription, use a separate voice app.
 
-The project began with the device code from the frozen vvhisper Mac snapshot
-`bf99473`. [vvhisper](https://github.com/mmmmmmarcus/vvhisper) continues as a mobile IME.
-VibeBridge has a separate app identity, preferences and privileged helper. It
-shares a single-instance lock with vvhisper to prevent competing device owners.
+VibeBridge uses the original Mac app snapshot `bf99473` as its reference.
+It has its own app identity, preferences, Keychain entry and privileged helper.
+A shared lock prevents both apps from controlling the same devices at once.
 
 ## Using the bridge
 
-1. On a test Mac with the signed app installed, quit vvhisper first. Open
-   VibeBridge and click the waveform in the menu bar.
-2. Select the input named at the top of the panel in your voice app. VibeBridge
-   looks for **VibeBridge**, **vvhisper**, then **BlackHole 2ch**. It never
-   changes the system default microphone. An app that only uses the system
-   default may not be compatible. Typeless and Doubao IME are intended clients.
-   Neither has been verified with this build.
-3. Choose one source at a time. Use **Microphone settings** while idle to
-   adjust gain and the release buffer independently for each device.
+1. On an isolated test Mac, quit the original Mac app before opening VibeBridge.
+   Open **Settings…** from the menu bar. Each remote family and Soundcore Work
+   have separate input gain and release buffer settings.
+2. Select the microphone shown in the menu in your receiving app. VibeBridge
+   prefers **VibeBridge** and falls back only to **BlackHole 2ch**. It never
+   changes the system default microphone. Apps that only use the system
+   default may be incompatible.
+3. Start one source at a time. **About → Open Diagnostics…** shows the
+   connection, selected output, helper state and an optional eight-second
+   Soundcore test. The test keeps audio in memory.
 
 ### Soundcore Work
 
-Choose **Search**, wake the device, approve Bluetooth access and connect to it.
-**Start microphone** streams until you stop it, even when the panel closes.
-**Hold to talk** streams only for a press and its release buffer. Start the
-receiving app's voice input separately. Only a previously verified device can
-reconnect automatically. Reconnecting leaves the microphone off. The hardware
-may retain recordings under its own recording policy.
+Under **Soundcore Work**, choose **Find Soundcore Work**, wake the device,
+approve Bluetooth access and connect. Only a previously verified device can
+reconnect automatically. Reconnecting leaves the microphone off.
+
+Turn on **Use as Virtual Microphone** to stream continuously until stopped
+or disconnected. For shorter sessions, hold the talk control and release
+to finish, or tap once for hands-free and again to finish. Leaving the pane
+stops that talk control. Start the receiving app's voice input separately.
+Soundcore firmware may retain recordings on the device.
 
 ### Siri Remote
 
-Pair the remote in macOS Bluetooth settings. Both Black Glass and Aluminum
-use the physical Siri button. Choose **Audio only** or match your receiving
-app's hold shortcut to Right Option, Right Command or Space. Keyboard shortcuts
-require Accessibility access and affect the frontmost app. Choose **Enable**
-and approve the signed helper under Login Items & Extensions if prompted.
-Hold Siri to speak. Choose **Stop** to end the Bluetooth capture session.
+Pair the remote in macOS Bluetooth settings. Choose **Black Glass** or
+**Aluminum** in Settings. Grant Input Monitoring for remote events and
+Accessibility for shortcuts and cursor control. Click the labels around the
+3D model to choose actions for General or a particular app. Switch between
+**Normal** and **Advanced** to edit the two sets of controls. Mute opens
+the Advanced Menu on Aluminum. Play/Pause opens it on Black Glass.
 
-This first build requires an existing, working Apple PacketLogger setup with
-live local Bluetooth capture, including Apple's PacketLoggerHelper, Bluetooth
-debug capture and local packet priority 3. It checks for the Apple-signed
-PacketLogger.app in `/Applications/Additional Tools for Xcode/Hardware` or
-`/Applications`. VibeBridge does not install Apple's components or change
-Bluetooth debug settings. A fresh Mac without those prerequisites can still
-use Soundcore. Enabling Siri allows the helper to process **system-wide
-Bluetooth traffic** in memory. It forwards parsed voice events only. The app
-does not save packet traces or audio clips, contact cloud providers, or
-include any credentials.
+Choose **Enable…** in the device pane and approve the signed helper under
+Login Items & Extensions if prompted. Hold Siri to stream. Match your
+receiving app's shortcut to Space, Right Option or Right Command, or select
+**Audio only**. Choose **Stop** to end the helper session.
+
+The microphone and touch gestures require a working Apple PacketLogger
+setup with live local Bluetooth capture, Apple's PacketLoggerHelper,
+Bluetooth debug capture and local packet priority 3. The helper checks
+for Apple-signed PacketLogger.app in
+`/Applications/Additional Tools for Xcode/Hardware` or `/Applications`.
+VibeBridge does not install Apple's components or change Bluetooth debug
+settings. Enabling Siri allows the helper to process **system-wide Bluetooth
+traffic** in memory. Only parsed voice, button and touch events reach the
+app. VibeBridge never saves packet traces or audio clips.
+
+### Computer Use
+
+Open **Computer Use** from the menu bar, press Play/Pause on Aluminum,
+or double-press Siri. Type a command and submit with Return, Send or remote
+Select. Use Stop to cancel a running command. The microphone never submits
+a command automatically.
+
+Direct app and URL commands can run locally. Model-assisted tasks require
+an OpenRouter key in **Settings → Computer Use**. Saving the key stores it
+in the macOS Keychain under VibeBridge's own service. No credentials are
+bundled. With a key configured, commands, candidate labels, app accessibility
+snapshots and tool results may be sent to OpenRouter. The bundled
+`agent-desktop` tools can act on the Mac using Accessibility.
 
 ## Build and check
 
@@ -66,14 +87,15 @@ swift test -Xswiftc -warn-concurrency -Xswiftc -strict-concurrency=complete
 The outputs are `macos/VibeBridge.app` and the separate
 `macos/AudioDriver/VibeBridgeAudio.driver`. The scripts verify signing and
 architecture. They do not install, launch, notarize or publish anything.
-An existing compatible loopback device is sufficient. The optional driver
-is a distinct BlackHole build with its own bundle ID and UID.
+The optional driver is a separate BlackHole build. Its macOS microphone name
+and manufacturer are both **VibeBridge**, with device UID `VibeBridge_UID`.
+Building the app does not rename any installed microphone.
 
-The test suite exercises simulated packet streams, decoding, release tails,
-gain, reconnect policy, device selection and process locking. For hardware
-acceptance on an isolated Mac, verify fresh audio in the receiving app, stop
-and reconnect without replay, confirm shortcut release on disconnect, and
-check the default input before and after. Helper registration, driver loading,
-hardware streaming and third-party app compatibility still need live testing.
+The isolated tests cover simulated packets, decoding, release tails, gain,
+reconnect policy, route selection, locking, button mappings, touch gestures,
+onboarding, and Computer Use routing with mocked responses. On an isolated
+Mac, verify live microphone selection and audio in a receiving app, reconnect
+without replay, shortcut release, remote gestures, helper registration,
+driver loading, Computer Use and the unchanged default input.
 
 [MIT license](LICENSE) · [Third-party notices](macos/THIRD_PARTY_NOTICES.md)

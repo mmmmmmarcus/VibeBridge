@@ -9,13 +9,14 @@ public enum Identity {
 }
 
 @objc public protocol CaptureService {
-    func start(glassTail: Double, aluminumTail: Double, reply: @escaping @Sendable (Bool) -> Void)
+    func start(remoteLabels: [String], glassTail: Double, aluminumTail: Double, reply: @escaping @Sendable (Bool) -> Void)
 }
 
-/// The helper parses locally. Only remote voice events cross the XPC boundary.
+/// The helper parses locally. Only parsed remote events cross the XPC boundary.
 @objc public protocol VoiceSink: Sendable {
     func began(device: String)
     func audio(_ packet: Data)
     func ended()
+    func control(_ event: Data)
     func disconnected()
 }

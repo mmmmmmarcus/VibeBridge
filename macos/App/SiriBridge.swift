@@ -3,9 +3,20 @@ import HelperProtocol
 import RemoteAudioProtocol
 import ServiceManagement
 import SwiftUI
+import IOBluetooth
+import CoreBluetooth
 
 enum HoldKey: String, CaseIterable {
     case none = "Audio only", option = "Right Option", command = "Right Command", space = "Space"
+
+    init(_ action: ButtonAction) {
+        switch action {
+        case .rightOpt: self = .option
+        case .rightCmd: self = .command
+        case .spaceKey: self = .space
+        default: self = .none
+        }
+    }
 
     func post(down: Bool) {
         let key: CGKeyCode
@@ -25,11 +36,23 @@ enum HoldKey: String, CaseIterable {
 
 private final class Receiver: NSObject, VoiceSink {
     let deliver: @Sendable (VoiceEvent?, VoiceInputDevice?) -> Void
-    init(_ deliver: @escaping @Sendable (VoiceEvent?, VoiceInputDevice?) -> Void) { self.deliver = deliver }
+    let controlHandler: @Sendable (RemoteControlEvent) -> Void
+    func control(_ event: Data) {
+        guard let decoded = try? JSONDecoder().decode(RemoteControlEvent.self, from: event) else { return }
+        controlHandler(decoded)
+    }
+    init(control: @escaping @Sendable (RemoteControlEvent) -> Void, deliver: @escaping @Sendable (VoiceEvent?, VoiceInputDevice?) -> Void) { self.deliver = deliver; self.controlHandler = control }
     func began(device: String) { deliver(.started, VoiceInputDevice(rawValue: device)) }
     func audio(_ packet: Data) { deliver(.packet(packet), nil) }
     func ended() { deliver(.ended, nil) }
     func disconnected() { deliver(nil, nil) }
+}
+
+enum PrivilegedHelperState { case ready, awaitingApproval, notRegistered, unsupported }
+
+struct MicrophoneBridgeStatus {
+    let running: Bool
+    let outputDeviceName: String?
 }
 
 @MainActor
@@ -52,12 +75,82 @@ final class SiriBridge: ObservableObject {
     private var tail: TimeInterval = 0
     private var aluminumTail: TimeInterval = 0
 
-    func start(_ route: AudioRoute, key: HoldKey) {
-        guard !armed else { return }
-        guard key == .none || AXIsProcessTrusted() else {
-            status = "Allow Accessibility for shortcuts, or select Audio only."
-            return
+    static let shared = SiriBridge()
+    var shortcut: (RemoteGeneration) -> ButtonAction = { _ in .audioOnly }
+    var onControl: ((RemoteControlEvent) -> Void)?
+    var onReset: (() -> Void)?
+    private var suppressed = false
+    private var labels = Set<String>()
+    private var sessions = 0
+    func capturesControls(for label: String?) -> Bool {
+        guard armed, !waitingForCapture, let label else { return false }
+        return labels.contains(String(label.prefix(17)))
+    }
+    var helperState: PrivilegedHelperState {
+        switch service.status {
+        case .enabled: return .ready
+        case .requiresApproval: return .awaitingApproval
+        case .notRegistered: return .notRegistered
+        default: return .unsupported
         }
+    }
+
+    func setUpHelper() {
+        do {
+            if service.status == .notRegistered { try service.register() }
+            if service.status != .enabled { SMAppService.openSystemSettingsLoginItems() }
+        } catch { status = "Check the installed app and helper approval." }
+    }
+
+    func menuStatus() -> MicrophoneBridgeStatus {
+        MicrophoneBridgeStatus(running: armed, outputDeviceName: AudioRoute.current()?.name)
+    }
+
+    func diagnostics(remote: String?) -> SettingsDiagnostics {
+        let route = AudioRoute.current()?.name
+        var state = SettingsDiagnostics()
+        switch helperState {
+        case .ready: state.helper = "Approved"
+        case .awaitingApproval: state.helper = "Waiting for approval"
+        case .notRegistered: state.helper = "Not set up"
+        case .unsupported: state.helper = "Unavailable"
+        }
+        state.attention = status
+        state.bridgeRunning = armed
+        state.setupIssues = SettingsDiagnostics.setupIssues(helper: helperState, outputDeviceName: route)
+        state.report = .init(remoteAddress: remote, outputDevice: route,
+                             voiceSessions: String(sessions), blockingIssues: [],
+                             appLogAvailable: FileManager.default.fileExists(atPath: VibeBridgeLogPath))
+        return state
+    }
+
+    func setVoiceSuppressed(_ value: Bool) {
+        suppressed = value
+        if value && speaking { finish() }
+    }
+
+    func recoverIfArmed() {
+        guard armed, !speaking else { return }
+        stop()
+        toggle()
+    }
+
+    private static func remoteLabels() -> Set<String> {
+        guard CBManager.authorization == .allowedAlways else { return [] }
+        let devices = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
+        let names = devices.compactMap { $0.name }.map { String($0.prefix(17)) }
+        return Set(devices.compactMap { device in
+            guard let name = device.name, name.lowercased().contains("remote") || name.lowercased().contains("siri") else { return nil }
+            let label = String(name.prefix(17))
+            return names.filter { $0 == label }.count == 1 ? label : nil
+        })
+    }
+
+    func toggle() {
+        if armed { stop(); return }
+        guard !SoundcoreManager.shared.microphoneActive else { status = "Stop Soundcore Work first."; return }
+        guard let route = AudioRoute.current() else { status = "Install the VibeBridge audio driver or BlackHole 2ch."; return }
+        labels = Self.remoteLabels()
         do {
             if service.status == .notRegistered { try service.register() }
             guard service.status == .enabled else {
@@ -72,7 +165,6 @@ final class SiriBridge: ObservableObject {
         }
         let token = UUID()
         session = token
-        hold = key
         armed = true
         waitingForCapture = true
         status = "Waiting for live Bluetooth traffic…"
@@ -80,7 +172,12 @@ final class SiriBridge: ObservableObject {
         client.setCodeSigningRequirement(Identity.requirement(Identity.helper))
         client.remoteObjectInterface = NSXPCInterface(with: CaptureService.self)
         client.exportedInterface = NSXPCInterface(with: VoiceSink.self)
-        let receiver = Receiver { [weak self] event, device in
+        let receiver = Receiver(control: { [weak self] control in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.session == token else { return }
+                self.onControl?(control)
+            }
+        }) { [weak self] event, device in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.session == token else { return }
                 guard let event else { self.stop("Check PacketLogger and Bluetooth capture setup."); return }
@@ -95,7 +192,7 @@ final class SiriBridge: ObservableObject {
         guard let proxy = client.remoteObjectProxyWithErrorHandler({ _ in receiver.disconnected() }) as? CaptureService
         else { stop("Helper unavailable."); return }
         aluminumTail = VoiceReleaseBuffer.load(.siriAluminum).effectiveDuration
-        proxy.start(glassTail: VoiceReleaseBuffer.load(.siriGlass).effectiveDuration, aluminumTail: aluminumTail) { [weak self] ok in
+        proxy.start(remoteLabels: Array(labels), glassTail: VoiceReleaseBuffer.load(.siriGlass).effectiveDuration, aluminumTail: aluminumTail) { [weak self] ok in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.session == token else { return }
                 self.waitingForCapture = false
@@ -127,14 +224,19 @@ final class SiriBridge: ObservableObject {
     private func receive(_ event: VoiceEvent, device: VoiceInputDevice?) {
         switch event {
         case .started:
-            guard let device, device != .soundcore else { return }
+            guard !suppressed, let device, device != .soundcore else { return }
             do { decoder = try OpusDecoder() }
             catch { stop("Siri audio decoder unavailable."); return }
             gain = VoiceInputGain.load(device)
             tail = device == .siriAluminum ? aluminumTail : 0
             drainAfter = nil
             lastPacket = Date()
-            if !speaking { hold.post(down: true) }
+            if !speaking {
+                sessions += 1
+                let action = shortcut(device == .siriGlass ? .glassTouchSurface : .aluminumClickpad)
+                hold = AXIsProcessTrusted() ? HoldKey(action) : .none
+                hold.post(down: true)
+            }
             speaking = true
             status = device == .siriGlass ? "Streaming · Black Glass" : "Streaming · Aluminum"
         case .packet(let packet):
@@ -166,6 +268,7 @@ final class SiriBridge: ObservableObject {
         output?.stop()
         output = nil
         armed = false
+        onReset?()
         status = message
     }
 }

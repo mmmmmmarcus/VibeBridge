@@ -4,13 +4,15 @@ import RemoteAudioProtocol
 @testable import VibeBridge
 
 final class BridgeTests: XCTestCase {
-    func testLoopbackOnlyAndLegacyCompatibility() {
+    func testPrefersVibeBridgeAndFallsBackToBlackHole() {
         let physical = AudioRoute(name: "MacBook Pro Speakers", uid: "builtin")
         let blackhole = AudioRoute(name: "BlackHole 2ch", uid: "BlackHole2ch_UID")
-        let legacy = AudioRoute(name: "vvhisper", uid: "vvhisper_UID")
-        XCTAssertNil(AudioRoute.preferred([physical, .init(name: "VibeBridge", uid: "builtin")]))
+        let bridge = AudioRoute(name: "VibeBridge", uid: "VibeBridge_UID")
+        XCTAssertNil(AudioRoute.preferred([physical, .init(name: bridge.name, uid: "builtin"),
+                                           .init(name: "Other", uid: bridge.uid),
+                                           .init(name: "Other", uid: "Other_UID")]))
         XCTAssertEqual(AudioRoute.preferred([physical, blackhole]), blackhole)
-        XCTAssertEqual(AudioRoute.preferred([blackhole, legacy]), legacy)
+        XCTAssertEqual(AudioRoute.preferred([blackhole, bridge]), bridge)
         XCTAssertEqual(HoldKey.none.rawValue, "Audio only")
     }
 
@@ -47,5 +49,33 @@ final class BridgeTests: XCTestCase {
         output.withUnsafeMutableBufferPointer { pcm.render(into: $0) }
         XCTAssertEqual(Array(output.prefix(frames.count)), frames)
         XCTAssertTrue(output.suffix(1000).allSatisfy { $0 == 0 })
+    }
+}
+
+extension BridgeTests {
+    func testOnlyThirdPartySiriActionsAreOffered() {
+        let choices = ButtonAction.allCases.filter(\.isAssignableToSiriButton)
+        XCTAssertEqual(choices.map { HoldKey($0) }, [.space, .command, .option, .none])
+        XCTAssertEqual(SettingsTab.allCases, [.agent, .remoteGlass, .remote, .soundcore, .about])
+    }
+
+    func testRemoteControlEventsRequireKnownSourceAndFreshPress() throws {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy MMM d HH:mm:ss.SSS"
+        let now = try XCTUnwrap(format.date(from: "2026 Sep 25 01:37:55.330"))
+        let line = "Sep 25 01:37:55.303 Siri Remote 0x004B RECV 4B 20 09 00 05 00 04 00 1B 39 00 00 01"
+        var parser = PacketLoggerButtonParser()
+        let labels: Set<String> = ["Siri Remote"]
+        XCTAssertTrue(parser.controls(line: line, labels: ["Other"], now: now).isEmpty)
+        XCTAssertTrue(parser.controls(line: line, labels: labels, now: now.addingTimeInterval(4)).isEmpty)
+        let event = try XCTUnwrap(parser.controls(line: line, labels: labels, now: now).first)
+        XCTAssertTrue(parser.controls(line: line, labels: labels, now: now).isEmpty)
+        let payload = try JSONEncoder().encode(event)
+        guard case .button(let edge) = try JSONDecoder().decode(RemoteControlEvent.self, from: payload) else {
+            return XCTFail("Expected a button press")
+        }
+        XCTAssertTrue(edge.pressed)
+        XCTAssertEqual(edge.button, "playPause")
     }
 }

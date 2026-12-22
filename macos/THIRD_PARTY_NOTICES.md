@@ -38,3 +38,10 @@ and supplies build settings for a two-channel VibeBridge device, bundle ID,
 manufacturer, Apple Silicon and macOS 27. The script preserves the original
 source and license in AudioDriver/BlackHole-source.tar.gz. Keep the matching
 source, license and build script with any driver distribution.
+
+## Computer Use
+
+The app includes [agent-desktop](https://github.com/vercel-labs/agent-desktop)
+v1.0.2 for macOS arm64 under Apache License 2.0. See
+[the vendor notes](Vendor/AgentDesktop/README.md) for checksums. The license
+ships in the app as `AgentDesktop-LICENSE`.
