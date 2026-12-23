@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 
@@ -37,5 +38,31 @@ struct AudioRoute: Equatable {
             else { return nil }
             return Self(name: name, uid: uid)
         })
+    }
+}
+
+extension AudioRoute {
+    static var driverOnDisk: Bool {
+        FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/VibeBridgeAudio.driver")
+    }
+
+    @MainActor static func openInstaller() {
+        guard current() == nil else { return }
+        let alert = NSAlert()
+        if driverOnDisk {
+            alert.messageText = "VibeBridge is installed but not available"
+            alert.informativeText = "If you just installed the virtual microphone, restart your Mac to load it. If it still doesn’t appear, reinstall the driver."
+            alert.addButton(withTitle: "Close")
+            alert.addButton(withTitle: "Reinstall…")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        guard let url = Bundle.main.url(forResource: "VibeBridgeAudio", withExtension: "pkg"),
+              NSWorkspace.shared.open(url) else {
+            let failure = NSAlert()
+            failure.messageText = "Couldn’t open the audio driver installer"
+            failure.informativeText = "Reinstall the complete VibeBridge app in Applications or use BlackHole 2ch."
+            failure.runModal()
+            return
+        }
     }
 }

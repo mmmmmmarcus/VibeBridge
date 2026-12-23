@@ -31,13 +31,15 @@ SOFTWARE.
 ## Optional VibeBridgeAudio.driver
 
 The separately built loopback driver is BlackHole by Existential Audio Inc.,
-under the GNU General Public License v3.0. The app does not link or embed it.
+under the GNU General Public License v3.0. VibeBridge ships it in a standalone
+installer and does not link against it.
 [build_audio_driver.sh](build_audio_driver.sh) pins upstream revision
 [ffcb744](https://github.com/ExistentialAudio/BlackHole/tree/ffcb74433fbcf8c8ca5c736677c1a4864384dc09)
 and supplies build settings for a two-channel VibeBridge device, bundle ID,
 manufacturer, Apple Silicon and macOS 27. The script preserves the original
-source and license in AudioDriver/BlackHole-source.tar.gz. Keep the matching
-source, license and build script with any driver distribution.
+source and license in BlackHole-source.tar.gz. The archive and build script
+ship in Contents/Resources/AudioDriverSource next to the installer. Keep
+the matching source, license and build script with any driver distribution.
 
 ## Computer Use
 

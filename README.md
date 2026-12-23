@@ -11,14 +11,23 @@ A shared lock prevents both apps from controlling the same devices at once.
 
 ## Using the bridge
 
+The first launch shows Welcome and Permissions. Grant only the permissions
+you need. To revisit these screens, choose **Settings → About → Open Guide…**.
+Pair devices and configure shortcuts in their individual Settings panes.
+
 1. On an isolated test Mac, quit the original Mac app before opening VibeBridge.
-   Open **Settings…** from the menu bar. Each remote family and Soundcore Work
-   have separate input gain and release buffer settings.
-2. Select the microphone shown in the menu in your receiving app. VibeBridge
+   Click the bridge icon in the menu bar and choose **Settings…**. Each remote
+   family and Soundcore Work have separate input gain and release buffer settings.
+2. If no supported virtual microphone is available, choose **Install Virtual
+   Microphone…** from the menu or **Install Driver…** in Settings. Complete
+   the included macOS installer with administrator approval. If the device
+   does not appear after installation, restart the Mac. The installer does
+   not interrupt system audio or start capture.
+3. Select the microphone shown in the menu in your receiving app. VibeBridge
    prefers **VibeBridge** and falls back only to **BlackHole 2ch**. It never
    changes the system default microphone. Apps that only use the system
    default may be incompatible.
-3. Start one source at a time. **About → Open Diagnostics…** shows the
+4. Start one source at a time. **About → Open Diagnostics…** shows the
    connection, selected output, helper state and an optional eight-second
    Soundcore test. The test keeps audio in memory.
 
@@ -36,15 +45,17 @@ Soundcore firmware may retain recordings on the device.
 
 ### Siri Remote
 
-Pair the remote in macOS Bluetooth settings. Choose **Black Glass** or
+Pair the remote in macOS Bluetooth settings. Choose **Glass** or
 **Aluminum** in Settings. Grant Input Monitoring for remote events and
 Accessibility for shortcuts and cursor control. Click the labels around the
 3D model to choose actions for General or a particular app. Switch between
 **Normal** and **Advanced** to edit the two sets of controls. Mute opens
-the Advanced Menu on Aluminum. Play/Pause opens it on Black Glass.
+the Advanced Menu on Aluminum. Play/Pause opens it on Glass.
 
-Choose **Enable…** in the device pane and approve the signed helper under
-Login Items & Extensions if prompted. Hold Siri to stream. Match your
+In **Settings → About → Siri Remote Microphone**, follow the button from
+**Install Driver…** to **Set Up Helper**. Steps that are already complete
+are skipped. Approve VibeBridge in **Login Items & Extensions** if prompted.
+Return to the app, choose **Start…** and hold Siri to stream. Match your
 receiving app's shortcut to Space, Right Option or Right Command, or select
 **Audio only**. Choose **Stop** to end the helper session.
 
@@ -80,22 +91,26 @@ developer's personal Developer ID identity. From the repo root run
 ```sh
 cd macos
 swift test -Xswiftc -warn-concurrency -Xswiftc -strict-concurrency=complete
-./build.sh
-./build_audio_driver.sh  # optional, requires access to GitHub
+./build.sh  # fetches the pinned BlackHole source from GitHub
 ```
 
-The outputs are `macos/VibeBridge.app` and the separate
-`macos/AudioDriver/VibeBridgeAudio.driver`. The scripts verify signing and
-architecture. They do not install, launch, notarize or publish anything.
-The optional driver is a separate BlackHole build. Its macOS microphone name
+The signed `macos/VibeBridge.app` includes a standalone installer in
+`Contents/Resources/VibeBridgeAudio.pkg` and the matching source archive
+and build script in `Contents/Resources/AudioDriverSource`. The development
+package contains a signed driver. The package itself has no Installer signature.
+No network access is needed to install it. Running `./build_audio_driver.sh`
+alone builds the driver and installer in `macos/AudioDriver`. Neither script
+installs, launches, notarizes or publishes anything.
+The driver is a separate BlackHole build. Its macOS microphone name
 and manufacturer are both **VibeBridge**, with device UID `VibeBridge_UID`.
 Building the app does not rename any installed microphone.
 
 The isolated tests cover simulated packets, decoding, release tails, gain,
 reconnect policy, route selection, locking, button mappings, touch gestures,
-onboarding, and Computer Use routing with mocked responses. On an isolated
-Mac, verify live microphone selection and audio in a receiving app, reconnect
-without replay, shortcut release, remote gestures, helper registration,
-driver loading, Computer Use and the unchanged default input.
+onboarding, driver and helper setup, and Computer Use routing with mocked
+responses. On an isolated Mac, verify live microphone selection and audio
+in a receiving app, reconnect without replay, shortcut release, remote
+gestures, helper registration, driver loading, Computer Use and the
+unchanged default input.
 
 [MIT license](LICENSE) · [Third-party notices](macos/THIRD_PARTY_NOTICES.md)

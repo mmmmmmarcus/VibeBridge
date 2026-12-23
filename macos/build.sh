@@ -22,6 +22,12 @@ for tool in agent-desktop agent-desktop-macos-helper; do
 done
 cp Vendor/AgentDesktop/LICENSE "$contents/Resources/AgentDesktop-LICENSE"
 cp ../LICENSE THIRD_PARTY_NOTICES.md "$contents/Resources/"
+# Ship the standalone HAL installer and its corresponding source inside the
+# signed app. Building the app never installs the driver on the build machine.
+./build_audio_driver.sh "$PWD/$stage/audio"
+cp "$stage/audio/VibeBridgeAudio.pkg" "$contents/Resources/"
+mkdir "$contents/Resources/AudioDriverSource"
+cp "$stage/audio/BlackHole-source.tar.gz" build_audio_driver.sh "$contents/Resources/AudioDriverSource/"
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

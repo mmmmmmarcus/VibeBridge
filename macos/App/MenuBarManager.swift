@@ -11,14 +11,6 @@ import HelperProtocol
 import Combine
 import ServiceManagement
 
-enum RemoteStatusBadge: Equatable, Sendable {
-    case none, starting, disconnected
-
-    init(remoteConnected: Bool, bridgeRunning: Bool) {
-        self = !remoteConnected ? .disconnected : (bridgeRunning ? .none : .starting)
-    }
-}
-
 /// Compact battery visualization used by the menu's device summary. Drawing the percentage
 /// and progress in one view keeps their alignment stable at every menu width and appearance.
 @MainActor
@@ -270,35 +262,38 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Static template drawn from Figma 1408:781 and the app icon's voice bars.
-    /// Badge is retained only for source compatibility; device state never changes the glyph.
-    static func makeRemoteIcon(badge: RemoteStatusBadge = .none) -> NSImage {
+    /// The same suspension bridge as the app icon, optically sized for a 22 pt status item.
+    static func makeBridgeIcon() -> NSImage {
         let image = NSImage(size: NSSize(width: 22, height: 20), flipped: true) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            // Center the 18 pt glyph (90% size) in the existing menu-bar slot.
-            context.translateBy(x: 2, y: 1)
-            context.scaleBy(x: 18 / 224, y: 18 / 224)
-            let balloon = NSBezierPath()
-            balloon.move(to: NSPoint(x: 144.5, y: 0))
-            balloon.curve(to: NSPoint(x: 224, y: 79.5), controlPoint1: NSPoint(x: 188.407, y: 0), controlPoint2: NSPoint(x: 224, y: 35.5934))
-            balloon.curve(to: NSPoint(x: 144.5, y: 159), controlPoint1: NSPoint(x: 224, y: 123.407), controlPoint2: NSPoint(x: 188.407, y: 159))
-            balloon.line(to: NSPoint(x: 138, y: 159))
-            balloon.curve(to: NSPoint(x: 122, y: 175), controlPoint1: NSPoint(x: 129.163, y: 159), controlPoint2: NSPoint(x: 122, y: 166.163))
-            balloon.line(to: NSPoint(x: 122, y: 224))
-            balloon.line(to: NSPoint(x: 102, y: 224))
-            balloon.line(to: NSPoint(x: 102, y: 175))
-            balloon.curve(to: NSPoint(x: 86, y: 159), controlPoint1: NSPoint(x: 102, y: 166.163), controlPoint2: NSPoint(x: 94.8366, y: 159))
-            balloon.line(to: NSPoint(x: 79.5, y: 159))
-            balloon.curve(to: NSPoint(x: 0, y: 79.5), controlPoint1: NSPoint(x: 35.5934, y: 159), controlPoint2: NSPoint(x: 0, y: 123.407))
-            balloon.curve(to: NSPoint(x: 79.5, y: 0), controlPoint1: NSPoint(x: 0, y: 35.5934), controlPoint2: NSPoint(x: 35.5934, y: 0))
-            balloon.line(to: NSPoint(x: 144.5, y: 0))
-            balloon.close()
-            NSColor.black.setFill()
-            balloon.fill()
-            context.setBlendMode(.clear)
-            for rect in [NSRect(x: 64, y: 57, width: 20, height: 44), NSRect(x: 102, y: 37, width: 20, height: 84), NSRect(x: 140, y: 57, width: 20, height: 44)] {
-                NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
+            context.setStrokeColor(NSColor.black.cgColor)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+
+            // Suspension cables and two fine hangers.
+            context.setLineWidth(1.6)
+            context.move(to: CGPoint(x: 2, y: 10))
+            context.addQuadCurve(to: CGPoint(x: 5, y: 4.5), control: CGPoint(x: 4, y: 8))
+            context.addCurve(to: CGPoint(x: 17, y: 4.5),
+                             control1: CGPoint(x: 8, y: 10.5), control2: CGPoint(x: 14, y: 10.5))
+            context.addQuadCurve(to: CGPoint(x: 20, y: 10), control: CGPoint(x: 18, y: 8))
+            context.strokePath()
+            context.setLineWidth(1.25)
+            for x: CGFloat in [9, 13] {
+                context.move(to: CGPoint(x: x, y: 8.5))
+                context.addLine(to: CGPoint(x: x, y: 14))
             }
+            context.strokePath()
+
+            // Snap the deck and towers to full pixels at both 1x and 2x.
+            context.setLineWidth(2)
+            for x: CGFloat in [5, 17] {
+                context.move(to: CGPoint(x: x, y: 3))
+                context.addLine(to: CGPoint(x: x, y: 17))
+            }
+            context.move(to: CGPoint(x: 2, y: 14))
+            context.addLine(to: CGPoint(x: 20, y: 14))
+            context.strokePath()
             return true
         }
         image.isTemplate = true
@@ -306,116 +301,9 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         return image
     }
 
-    /// Hand-drawn remote used only when the SF Symbol is unavailable.
-    private static func makeFallbackRemoteIcon(badge: RemoteStatusBadge = .none) -> NSImage {
-        let pt: CGFloat = 18
-        let image = NSImage(size: NSSize(width: pt, height: pt), flipped: true) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let s = rect.width
-            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-
-            let body = CGRect(x: 0.34 * s, y: 0.12 * s, width: 0.32 * s, height: 0.76 * s)
-            let ring = CGRect(x: 0.39 * s, y: 0.18 * s, width: 0.22 * s, height: 0.22 * s)
-            let siri = CGRect(x: 0.69 * s, y: 0.36 * s, width: 0.08 * s, height: 0.18 * s)
-
-            let path = CGMutablePath()
-            path.addPath(CGPath(roundedRect: body, cornerWidth: 0.12 * s, cornerHeight: 0.12 * s, transform: nil))
-            path.addEllipse(in: ring)
-            path.addPath(CGPath(roundedRect: siri, cornerWidth: 0.04 * s, cornerHeight: 0.04 * s, transform: nil))
-            ctx.addPath(path)
-            ctx.fillPath()
-
-            if badge != .none {
-                let cx = 0.72 * s
-                let cy = 0.74 * s
-                let badgeR = 0.23 * s
-                let moatR = badgeR + 0.05 * s
-
-                // Notch a transparent moat so the badge reads as a separate element even
-                // where it overlaps the remote body.
-                ctx.setBlendMode(.clear)
-                ctx.fillEllipse(in: CGRect(x: cx - moatR, y: cy - moatR, width: 2 * moatR, height: 2 * moatR))
-
-                ctx.setBlendMode(.normal)
-                drawStatusBadge(
-                    badge,
-                    in: CGRect(x: cx - badgeR, y: cy - badgeR, width: 2 * badgeR, height: 2 * badgeR)
-                )
-            }
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }
-
-    static let disconnectedBadgeImage: NSImage? = {
-        // alignmentRect describes typographic alignment, not visible artwork: for this
-        // symbol it is 18 x 10.5 inside an 18 x 17 canvas. Drawing that rect into a square
-        // stretches the badge at menu-bar size. Rasterize once at 4x, trim only transparent
-        // pixels, and retain the artwork's aspect ratio at every destination scale.
-        let config = NSImage.SymbolConfiguration(pointSize: 60, weight: .regular)
-        guard let slash = NSImage(systemSymbolName: "slash.circle.fill", accessibilityDescription: "Remote disconnected")?
-            .withSymbolConfiguration(config),
-              let cgImage = slash.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let bitmap = NSBitmapImageRep(cgImage: cgImage)
-        var minX = bitmap.pixelsWide, minY = bitmap.pixelsHigh
-        var maxX = -1, maxY = -1
-        for y in 0..<bitmap.pixelsHigh {
-            for x in 0..<bitmap.pixelsWide where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0 {
-                minX = min(minX, x)
-                minY = min(minY, y)
-                maxX = max(maxX, x)
-                maxY = max(maxY, y)
-            }
-        }
-        guard maxX >= minX, maxY >= minY,
-              let trimmed = cgImage.cropping(to: CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)) else { return nil }
-        return NSImage(cgImage: trimmed, size: NSSize(width: trimmed.width, height: trimmed.height))
-    }()
-
-    static let startingBadgeImage: NSImage? = {
-        let config = NSImage.SymbolConfiguration(pointSize: 60, weight: .regular)
-        return NSImage(systemSymbolName: "arrow.clockwise.circle.fill", accessibilityDescription: "Bridge starting")?
-            .withSymbolConfiguration(config)
-    }()
-
-    static func drawStatusBadge(_ badge: RemoteStatusBadge, in rect: CGRect) {
-        let image: NSImage?
-        switch badge {
-        case .none: return
-        case .starting: image = startingBadgeImage
-        case .disconnected: image = disconnectedBadgeImage
-        }
-        guard let image else { return }
-        let scale = min(rect.width / image.size.width, rect.height / image.size.height)
-        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
-        let destination = NSRect(
-            x: rect.midX - size.width / 2,
-            y: rect.midY - size.height / 2,
-            width: size.width,
-            height: size.height
-        )
-        image.draw(
-            in: destination,
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1,
-            respectFlipped: true,
-            hints: [.interpolation: NSImageInterpolation.high.rawValue]
-        )
-    }
-
-    static func drawDisconnectedBadge(in rect: CGRect) {
-        guard let slash = disconnectedBadgeImage else { return }
-        let scale = min(rect.width / slash.size.width, rect.height / slash.size.height)
-        let size = NSSize(width: slash.size.width * scale, height: slash.size.height * scale)
-        let destination = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height)
-        slash.draw(in: destination, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
-    }
-
     private func setupMenuBar() {
         guard let button = statusItem.button else { return }
-        button.image = Self.makeRemoteIcon()
+        button.image = Self.makeBridgeIcon()
         button.title = ""
 
         rebuildMenu()
@@ -458,11 +346,9 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         NSApp.windowsMenu = windowMenu
     }
 
-    private var settingsSnapshot: RemoteSettingsSnapshot { snapshot(profile: editingProfileID, generation: editingGeneration) }
-
-    /// Onboarding only ever sets General's Siri, so it reads General whatever Settings shows.
-    private func snapshot(profile id: String, generation: RemoteGeneration? = nil) -> RemoteSettingsSnapshot {
-        let generation = generation ?? remoteGeneration
+    private var settingsSnapshot: RemoteSettingsSnapshot {
+        let generation = editingGeneration
+        let id = editingProfileID
         return RemoteSettingsSnapshot(
             connected: connectedFamilies[generation] != nil || (remoteConnected && generation == remoteGeneration),
             batteryPercent: generation == remoteGeneration ? remoteBatteryPercent : nil,
@@ -477,12 +363,9 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     }
 
     private var onboardingAccess: OnboardingAccess {
-        let helperState = microphoneBridgeManager.helperState
-        return OnboardingAccess(bluetooth: bluetoothAccessState == .allowed,
-                                input: inputAccessIsReady, accessibility: remoteControlState == .ready,
-                                helper: helperState == .ready,
-                                helperNeedsApproval: helperState == .awaitingApproval,
-                                audio: microphoneBridgeManager.menuStatus().outputDeviceName != nil)
+        OnboardingAccess(bluetooth: bluetoothAccessState == .allowed,
+                         input: CGPreflightListenEventAccess(),
+                         accessibility: AXIsProcessTrusted())
     }
 
     func showOnboardingIfNeeded() {
@@ -491,25 +374,16 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
 
     func showOnboarding() {
         statusRefreshHandler?()
-        // A new guide starts from the current choice without changing it until Finish.
         if onboardingWindowController?.window?.isVisible != true && onboardingWindowController?.window?.isMiniaturized != true {
             onboardingWindowController = OnboardingWindowController(
-                snapshot: snapshot(profile: ButtonProfile.generalID), access: onboardingAccess,
+                access: onboardingAccess,
                 actions: OnboardingActions(
                     requestBluetooth: { [weak self] in self?.requestBluetoothAccessHandler?() },
                     requestInput: { [weak self] in self?.requestInputAccessHandler?() },
-                    requestAccessibility: { [weak self] in self?.requestControlAccessHandler?() },
-                    setUpHelper: { [weak self] in self?.setUpPrivilegedHelper() }),
-                finish: { [weak self] action in self?.setSiriButtonAction(action, profile: ButtonProfile.generalID) })
+                    requestAccessibility: { [weak self] in self?.requestControlAccessHandler?() }
+                ))
         }
         onboardingWindowController?.show()
-    }
-
-    @objc func restartOnboarding() {
-        rmDebug("🧭 Onboarding restart requested")
-        showOnboarding()
-        onboardingWindowController?.update(snapshot: snapshot(profile: ButtonProfile.generalID), access: onboardingAccess)
-        onboardingWindowController?.restart()
     }
 
     @objc func showSettings() {
@@ -531,6 +405,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
                     requestControlAccess: { [weak self] in self?.requestControlAccessHandler?() },
                     requestBluetoothAccess: { [weak self] in self?.requestBluetoothAccessHandler?() },
                     setUpHelper: { [weak self] in self?.setUpPrivilegedHelper() },
+                    installDriver: { AudioRoute.openInstaller() },
                     setButtonAction: { [weak self] button, action in self?.setButtonAction(action, for: button) },
                     followGeneral: { [weak self] button in self?.followGeneral(button) },
                     selectProfile: { [weak self] id in self?.selectProfile(id) },
@@ -548,7 +423,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         }
         settingsWindowController?.update(settingsSnapshot)
         publishDiagnostics()
-        onboardingWindowController?.update(snapshot: snapshot(profile: ButtonProfile.generalID), access: onboardingAccess)
+        onboardingWindowController?.update(access: onboardingAccess)
         settingsWindowController?.show()
     }
 
@@ -633,7 +508,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
             deviceName = "Soundcore Work"
         } else {
             switch remoteGeneration {
-            case .glassTouchSurface: deviceName = remoteName ?? "Siri Remote Black Glass"
+            case .glassTouchSurface: deviceName = remoteName ?? "Siri Remote Glass"
             case .aluminumClickpad: deviceName = remoteName ?? "Siri Remote Aluminum"
             case .unknown: deviceName = remoteName ?? "Siri Remote"
             }
@@ -738,7 +613,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         settingsWindowController?.update(settingsSnapshot)
         publishDiagnostics()
-        onboardingWindowController?.update(snapshot: snapshot(profile: ButtonProfile.generalID), access: onboardingAccess)
+        onboardingWindowController?.update(access: onboardingAccess)
 
         let microphoneStatus = microphoneBridgeManager.menuStatus()
         if remoteConnected { menu.addItem(makeDeviceStatusItem(microphoneStatus: microphoneStatus)) }
@@ -750,8 +625,11 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         }
 
         let route = microphoneStatus.outputDeviceName
-        let input = NSMenuItem(title: route ?? "Virtual microphone missing", action: nil, keyEquivalent: "")
-        menu.addItem(input)
+        if let route {
+            menu.addItem(NSMenuItem(title: route, action: nil, keyEquivalent: ""))
+        } else {
+            addActionItem("Install Virtual Microphone…", action: #selector(installDriver), to: menu)
+        }
         if microphoneStatus.running || (route != nil && !SoundcoreManager.shared.microphoneActive) {
             addActionItem(microphoneStatus.running ? "Stop Siri Remote Microphone" : "Enable Siri Remote Microphone…",
                           action: #selector(toggleBridge), to: menu)
@@ -888,7 +766,8 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         settingsWindowController.update(diagnostics: state)
     }
 
-    @objc private func toggleBridge() { microphoneBridgeManager.toggle() }
+    @objc private func installDriver() { AudioRoute.openInstaller() }
+    @objc private func toggleBridge() { microphoneBridgeManager.toggle(); rebuildMenu() }
     @objc private func toggleSoundcore() { SoundcoreManager.shared.setSystemInput(!SoundcoreManager.shared.bridging) }
     private func setUpPrivilegedHelper() { microphoneBridgeManager.setUpHelper(); rebuildMenu() }
     private func copyDiagnostics() {
@@ -1107,12 +986,6 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         guard remoteName != name else { return }
         remoteName = name
         rebuildMenu()
-    }
-
-    /// `nil` in an app profile follows General's Siri.
-    private func setSiriButtonAction(_ action: ButtonAction?, profile id: String) {
-        profiles.setSiri(action, profile: id)
-        saveProfiles()
     }
 
     private func setRemoteIdleTimeout(_ timeout: RemoteIdleTimeout) {

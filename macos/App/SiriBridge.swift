@@ -48,7 +48,27 @@ private final class Receiver: NSObject, VoiceSink {
     func disconnected() { deliver(nil, nil) }
 }
 
-enum PrivilegedHelperState { case ready, awaitingApproval, notRegistered, unsupported }
+enum PrivilegedHelperState {
+    case ready, awaitingApproval, notRegistered, unsupported
+
+    // A fresh install can return .notFound until the daemon has a background
+    // task record. Only try to register when the app actually ships the helper.
+    init(status: SMAppService.Status, bundled: Bool) {
+        guard bundled else { self = .unsupported; return }
+        switch status {
+        case .enabled: self = .ready
+        case .requiresApproval: self = .awaitingApproval
+        case .notRegistered, .notFound: self = .notRegistered
+        @unknown default: self = .unsupported
+        }
+    }
+
+    static func isBundled(in bundle: Bundle) -> Bool {
+        let contents = bundle.bundleURL.appendingPathComponent("Contents")
+        return FileManager.default.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/VibeBridgeHelper").path)
+            && FileManager.default.isReadableFile(atPath: contents.appendingPathComponent("Library/LaunchDaemons/\(Identity.helper).plist").path)
+    }
+}
 
 struct MicrophoneBridgeStatus {
     let running: Bool
@@ -86,20 +106,34 @@ final class SiriBridge: ObservableObject {
         guard armed, !waitingForCapture, let label else { return false }
         return labels.contains(String(label.prefix(17)))
     }
+    private let helperBundled = PrivilegedHelperState.isBundled(in: .main)
     var helperState: PrivilegedHelperState {
-        switch service.status {
-        case .enabled: return .ready
-        case .requiresApproval: return .awaitingApproval
-        case .notRegistered: return .notRegistered
-        default: return .unsupported
-        }
+        PrivilegedHelperState(status: service.status, bundled: helperBundled)
     }
 
     func setUpHelper() {
-        do {
-            if service.status == .notRegistered { try service.register() }
-            if service.status != .enabled { SMAppService.openSystemSettingsLoginItems() }
-        } catch { status = "Check the installed app and helper approval." }
+        guard !armed else { return }
+        if helperState == .notRegistered {
+            do { try service.register() }
+            catch {
+                // macOS may report a registration error while approval is pending.
+                if helperState == .notRegistered {
+                    status = "Helper registration failed (\((error as NSError).code)). Open VibeBridge from Applications and retry."
+                    return
+                }
+            }
+        }
+        switch helperState {
+        case .awaitingApproval:
+            SMAppService.openSystemSettingsLoginItems()
+        case .ready:
+            status = "Off"
+        case .notRegistered:
+            status = "Registration pending. Check Login Items & Extensions."
+            SMAppService.openSystemSettingsLoginItems()
+        case .unsupported:
+            status = "Helper missing. Reinstall VibeBridge in Applications."
+        }
     }
 
     func menuStatus() -> MicrophoneBridgeStatus {
@@ -118,6 +152,9 @@ final class SiriBridge: ObservableObject {
         state.attention = status
         state.bridgeRunning = armed
         state.setupIssues = SettingsDiagnostics.setupIssues(helper: helperState, outputDeviceName: route)
+        if !armed && status == "Off" {
+            state.attention = state.setupHint
+        }
         state.report = .init(remoteAddress: remote, outputDevice: route,
                              voiceSessions: String(sessions), blockingIssues: [],
                              appLogAvailable: FileManager.default.fileExists(atPath: VibeBridgeLogPath))
@@ -132,7 +169,9 @@ final class SiriBridge: ObservableObject {
     func recoverIfArmed() {
         guard armed, !speaking else { return }
         stop()
-        toggle()
+        // Wake and reconnect must never launch setup or request authorization.
+        guard AudioRoute.current() != nil, helperState == .ready else { return }
+        toggle(interactive: false)
     }
 
     private static func remoteLabels() -> Set<String> {
@@ -146,21 +185,22 @@ final class SiriBridge: ObservableObject {
         })
     }
 
-    func toggle() {
+    func toggle(interactive: Bool = true) {
         if armed { stop(); return }
         guard !SoundcoreManager.shared.microphoneActive else { status = "Stop Soundcore Work first."; return }
-        guard let route = AudioRoute.current() else { status = "Install the VibeBridge audio driver or BlackHole 2ch."; return }
+        guard let route = AudioRoute.current() else {
+            if interactive { AudioRoute.openInstaller() }
+            return
+        }
+        guard helperState == .ready else {
+            if interactive { setUpHelper() }
+            return
+        }
         labels = Self.remoteLabels()
         do {
-            if service.status == .notRegistered { try service.register() }
-            guard service.status == .enabled else {
-                status = "Approve VibeBridge under Login Items & Extensions, then retry."
-                SMAppService.openSystemSettingsLoginItems()
-                return
-            }
             output = try VirtualMicrophone(device: route, siri: true)
         } catch {
-            status = "Check the installed app, helper approval and audio device."
+            status = "Cannot open \(route.name). Check the device in Audio MIDI Setup."
             return
         }
         let token = UUID()
@@ -238,7 +278,7 @@ final class SiriBridge: ObservableObject {
                 hold.post(down: true)
             }
             speaking = true
-            status = device == .siriGlass ? "Streaming · Black Glass" : "Streaming · Aluminum"
+            status = device == .siriGlass ? "Streaming · Glass" : "Streaming · Aluminum"
         case .packet(let packet):
             guard speaking, let buffer = try? decoder?.decode(packet), let data = buffer.floatChannelData?[0] else { return }
             let samples = gain.apply(Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength))))

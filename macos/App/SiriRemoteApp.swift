@@ -530,6 +530,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard menuBarManager != nil else { return }
         refreshPermissionStates()
+        // Return from Installer or Login Items without waiting for the health timer.
+        menuBarManager.refresh()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

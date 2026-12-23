@@ -62,7 +62,8 @@ struct SettingsRootView: View {
                                setIdleTimeout: { timeout in setIdleTimeout(timeout) })
                 case .agent: AgentPane(generation: model.snapshot.generation,
                                        openPanel: actions.openAgentPanel)
-                case .soundcore: SoundcorePane()
+                case .soundcore: SoundcorePane(outputDevice: model.diagnostics.report?.outputDevice,
+                                                installDriver: actions.installDriver)
                 case .about: AboutPane(model: model, actions: actions)
                 }
             }
@@ -256,7 +257,7 @@ enum SetupGuide {
         switch issue {
         case .helperNotSetUp: return "Set Up…"
         case .helperAwaitingApproval: return "Open Settings…"
-        case .audioDriverMissing: return nil
+        case .audioDriverMissing: return "Install…"
         }
     }
 
@@ -264,7 +265,7 @@ enum SetupGuide {
         switch issue {
         case .helperNotSetUp: return "Set Up Helper"
         case .helperAwaitingApproval: return "Open Login Items"
-        case .audioDriverMissing: return nil
+        case .audioDriverMissing: return "Install Driver…"
         }
     }
 
@@ -287,7 +288,7 @@ enum SetupGuide {
         case .helperAwaitingApproval:
             return "The helper is registered, but macOS is still waiting for you to allow it."
         case .audioDriverMissing:
-            return "VibeBridge needs a virtual microphone to route audio to other apps. The driver is distributed separately."
+            return "VibeBridge needs a virtual microphone to route audio to other apps. The installer is included in the app."
         }
     }
 
@@ -303,8 +304,9 @@ enum SetupGuide {
                     "Under Allow in the Background, turn on VibeBridge.",
                     "Enter your password if macOS asks, then come back to Settings."]
         case .audioDriverMissing:
-            return ["Install the separate VibeBridge audio driver or BlackHole 2ch on a test Mac.",
-                    "Choose the virtual microphone in the receiving app."]
+            return ["Click Install Driver and finish the macOS installer.",
+                    "If VibeBridge doesn’t appear after installation, restart your Mac.",
+                    "Select VibeBridge in your voice app."]
         }
     }
 
@@ -312,7 +314,7 @@ enum SetupGuide {
     static func perform(_ issue: Issue, actions: SettingsActions) {
         switch issue {
         case .helperNotSetUp, .helperAwaitingApproval: actions.setUpHelper()
-        case .audioDriverMissing: break
+        case .audioDriverMissing: actions.installDriver()
         }
     }
 }
@@ -438,7 +440,7 @@ private struct RemotePane: View {
     private var advancedAtDefaults: Bool { (advanced[generation] ?? [:]).isEmpty }
 
     var body: some View {
-        SettingsPane(title: generation == .glassTouchSurface ? "Black Glass" : "Aluminum") {
+        SettingsPane(title: generation == .glassTouchSurface ? "Glass" : "Aluminum") {
             Section {
                 RemoteHero(snapshot: model.snapshot, mode: mode, advanced: advanced[generation] ?? [:],
                            setSiriAction: setSiriAction, setButtonAction: actions.setButtonAction,
@@ -508,7 +510,7 @@ private struct DevicePane: View {
             Section {
                 SettingsRow(title: "Virtual Microphone", value: model.diagnostics.report?.outputDevice ?? "Missing")
                 SettingsRow(title: "Siri Remote", subtitle: model.diagnostics.attention) {
-                    Button(model.diagnostics.bridgeRunning ? "Stop" : "Enable…", action: actions.toggleBridge)
+                    BridgeButton(diagnostics: model.diagnostics, actions: actions)
                 }
             } footer: {
                 Text("While enabled, Apple PacketLogger reads system-wide Bluetooth traffic for buttons, touch and microphone audio. Hold Siri to stream to your voice app.")
@@ -527,11 +529,6 @@ private struct DevicePane: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            Section {
-                SettingsRow(title: "Getting Started") {
-                    Button("Open Guide…", action: actions.showOnboarding)
-                }
             }
         }
     }
@@ -556,6 +553,13 @@ private struct DevicePane: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("settings.connection")
+            if !snapshot.connected {
+                Button("Pair…") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
         }
         if snapshot.connected {
             SettingsRow(title: "Battery") {
@@ -567,6 +571,20 @@ private struct DevicePane: View {
     private func batteryText(_ snapshot: RemoteSettingsSnapshot) -> String {
         guard let percent = snapshot.batteryPercent, (0...100).contains(percent) else { return "Unknown" }
         return "\(percent)%"
+    }
+}
+
+/// A setup click only performs the displayed step. Capture requires a separate Start.
+private struct BridgeButton: View {
+    let diagnostics: SettingsDiagnostics
+    let actions: SettingsActions
+
+    var body: some View {
+        if let issue = diagnostics.nextSetupIssue, let title = SetupGuide.guideActionTitle(issue) {
+            Button(title) { SetupGuide.perform(issue, actions: actions) }
+        } else {
+            Button(diagnostics.bridgeRunning ? "Stop" : "Start…", action: actions.toggleBridge)
+        }
     }
 }
 
@@ -986,7 +1004,7 @@ struct AgentDemo: View {
             let progress = reduceMotion ? 0.75 : Self.progress(at: timeline.date)
             HStack(spacing: SettingsMetrics.md) {
                 RemoteBlueprint(generation: generation, highlight: .computerUse,
-                                symbol: "cursorarrow.motionlines", showsGrid: false)
+                                symbol: "cursorarrow.motionlines")
                     .frame(width: 116)
                 Canvas { context, size in Self.drawScreen(in: context, size: size, progress: progress) }
                     .frame(width: 196)
@@ -1286,13 +1304,15 @@ private struct AboutPane: View {
                 SettingsRow(title: "Microphone Bridge", subtitle: model.diagnostics.attention) {
                     Text(model.diagnostics.bridgeRunning ? "Running" : "Stopped")
                         .foregroundStyle(model.diagnostics.bridgeRunning ? Color.green : Color.orange)
-                    Button(model.diagnostics.bridgeRunning ? "Stop" : "Start…", action: actions.toggleBridge)
+                    BridgeButton(diagnostics: model.diagnostics, actions: actions)
                 }
-                SettingsRow(title: "Helper", subtitle: model.diagnostics.helper) {
-                    Button("Set Up…", action: actions.setUpHelper)
-                }
+                SettingsRow(title: "Virtual Microphone", value: model.diagnostics.report?.outputDevice ?? "Unavailable")
+                SettingsRow(title: "Helper", value: model.diagnostics.helper)
             }
             Section {
+                SettingsRow(title: "Getting Started") {
+                    Button("Open Guide…", action: actions.showOnboarding)
+                }
                 SettingsRow(title: "Diagnostics") {
                     Button("Open Diagnostics…", action: actions.showDiagnostics)
                         .accessibilityIdentifier("settings.about.diagnostics")
@@ -1365,30 +1385,26 @@ struct HardwareDiagnosticsView: View {
         Form {
             Section("Siri Remote") {
                 let diagnostics = model.diagnostics
-        SettingsRow(title: "VibeBridge Daemon", subtitle: diagnostics.attention) {
-            Text(diagnostics.bridgeRunning ? "Running" : "Stopped")
-                .foregroundStyle(diagnostics.bridgeRunning ? Color.secondary : Color.orange)
-        }
-        if !diagnostics.bridgeRunning {
-            SettingsRow(title: "Helper Setup") {
-                Button("Set Up Helper…", action: actions.setUpHelper)
-                    .controlSize(.small)
-            }
-        }
-        ForEach(diagnostics.setupIssues) { issue in
-            SettingsRow(title: issue.isHelper ? "Helper" : "Audio Driver",
-                        statusDot: .red) {
-                HStack(spacing: SettingsMetrics.md) {
-                    Text(SetupGuide.statusText(issue)).foregroundStyle(.secondary)
-                    if let title = SetupGuide.actionTitle(issue) {
-                        Button(title) { SetupGuide.perform(issue, actions: actions) }
-                            .controlSize(.small)
+                SettingsRow(title: "VibeBridge Daemon", subtitle: diagnostics.attention) {
+                    Text(diagnostics.bridgeRunning ? "Running" : "Stopped")
+                        .foregroundStyle(diagnostics.bridgeRunning ? Color.secondary : Color.orange)
+                }
+                ForEach(diagnostics.setupIssues) { issue in
+                    SettingsRow(title: issue.isHelper ? "Helper" : "Audio Driver",
+                                statusDot: .red) {
+                        HStack(spacing: SettingsMetrics.md) {
+                            Text(SetupGuide.statusText(issue)).foregroundStyle(.secondary)
+                            if let title = SetupGuide.actionTitle(issue) {
+                                Button(title) { SetupGuide.perform(issue, actions: actions) }
+                                    .controlSize(.small)
+                            }
+                        }
                     }
                 }
-            }
-        }
-                Button(model.diagnostics.bridgeRunning ? "Stop Bridge" : "Start Bridge", action: actions.toggleBridge)
-                    .accessibilityIdentifier("diagnostics.toggleBridge")
+                if diagnostics.nextSetupIssue == nil {
+                    Button(diagnostics.bridgeRunning ? "Stop Bridge" : "Start Bridge", action: actions.toggleBridge)
+                        .accessibilityIdentifier("diagnostics.toggleBridge")
+                }
             }
             Section {
                 if let report = model.diagnostics.report {

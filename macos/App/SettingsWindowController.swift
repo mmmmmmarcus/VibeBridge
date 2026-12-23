@@ -230,19 +230,36 @@ struct SettingsDiagnostics: Equatable {
     var setupIssues: [SetupIssue] = []
     var report: Report?
 
-    /// The same health rules as the status menu's setup banners and onboarding: the helper
+    /// The same health rules as the status menu's setup banners: the helper
     /// needs action until it is approved, and the driver counts as present as soon as any
-    /// supported output device (VibeBridge, BlackHole 2ch) exists. `.unsupported`
-    /// cannot happen on the macOS 27 deployment target and has nothing to fix, so it is no issue.
+    /// supported output device (VibeBridge, BlackHole 2ch) exists.
     static func setupIssues(helper: PrivilegedHelperState, outputDeviceName: String?) -> [SetupIssue] {
         var issues: [SetupIssue] = []
         switch helper {
-        case .notRegistered: issues.append(.helperNotSetUp)
+        case .notRegistered, .unsupported: issues.append(.helperNotSetUp)
         case .awaitingApproval: issues.append(.helperAwaitingApproval)
-        case .ready, .unsupported: break
+        case .ready: break
         }
         if outputDeviceName == nil { issues.append(.audioDriverMissing) }
         return issues
+    }
+
+    // Always finish the virtual device before requesting Bluetooth helper access.
+    var nextSetupIssue: SetupIssue? {
+        if bridgeRunning { return nil }
+        return setupIssues.contains(.audioDriverMissing) ? .audioDriverMissing : setupIssues.first
+    }
+
+    var setupHint: String? {
+        switch nextSetupIssue {
+        case .audioDriverMissing:
+            return AudioRoute.driverOnDisk
+                ? "Restart your Mac to load the installed audio driver."
+                : "Install the included virtual microphone. macOS will ask for approval."
+        case .helperNotSetUp: return "Set up the helper to read Siri Remote audio."
+        case .helperAwaitingApproval: return "Allow VibeBridge in Login Items & Extensions, then click Start."
+        case nil: return "Ready to start"
+        }
     }
 
     /// The pill names the single thing to fix, or the whole setup when both need work.
@@ -264,6 +281,7 @@ struct SettingsActions {
     var requestBluetoothAccess: () -> Void = {}
     /// Registers the helper, or opens Login Items when it is already waiting for approval.
     var setUpHelper: () -> Void = {}
+    var installDriver: () -> Void = {}
     /// A pill's choice for a non-Siri button on the remote family Settings shows.
     var setButtonAction: (String, ButtonAction) -> Void = { _, _ in }
     /// An app profile's "Same as General" for one pill ("siri" or a button key).
@@ -301,7 +319,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .remote, .device: return "Siri Remote · Aluminum"
-        case .remoteGlass: return "Siri Remote · Black Glass"
+        case .remoteGlass: return "Siri Remote · Glass"
         case .agent: return "Computer Use"
         case .soundcore: return "Soundcore Work"
         case .about: return "About"
@@ -310,7 +328,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var sidebarTitle: String {
         switch self {
         case .remote, .device: return "Siri Remote\nAluminum"
-        case .remoteGlass: return "Siri Remote\nBlack Glass"
+        case .remoteGlass: return "Siri Remote\nGlass"
         default: return title
         }
     }
@@ -438,66 +456,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func update(diagnostics: SettingsDiagnostics) {
         if model.diagnostics != diagnostics { model.diagnostics = diagnostics }
-    }
-}
-
-/// NSPopUpButton supplies keyboard navigation, VoiceOver and the system appearance.
-/// Onboarding's Siri page uses it; Settings edits Siri through its pill instead.
-@MainActor
-struct SiriActionPopUp: NSViewRepresentable {
-    let action: ButtonAction
-    let onSelect: (ButtonAction) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(onSelect: onSelect) }
-
-    func makeNSView(context: Context) -> SizedPopUpButton {
-        let button = SizedPopUpButton(frame: .zero, pullsDown: false)
-        button.target = context.coordinator
-        button.action = #selector(Coordinator.selectAction(_:))
-        button.identifier = NSUserInterfaceItemIdentifier("siri")
-        button.setAccessibilityIdentifier("settings.mapping.siri")
-        button.setAccessibilityLabel("Siri Button")
-        updateNSView(button, context: context)
-        return button
-    }
-
-    func updateNSView(_ button: SizedPopUpButton, context: Context) {
-        context.coordinator.onSelect = onSelect
-        let actions = ButtonAction.allCases.filter(\.isAssignableToSiriButton)
-        button.toolTip = action.actionDescription
-        // Rebuild only when the choice changes; status/battery updates must not dismiss
-        // an open native menu or reset its keyboard selection.
-        if button.selectedItem?.representedObject as? String == action.rawValue,
-           button.itemArray.compactMap({ $0.representedObject as? String }) == actions.map(\.rawValue) { return }
-        button.removeAllItems()
-        for option in actions {
-            button.addItem(withTitle: option.settingsTitle)
-            button.lastItem?.representedObject = option.rawValue
-            button.lastItem?.toolTip = option.actionDescription
-        }
-        button.selectItem(at: actions.firstIndex(of: action) ?? 0)
-    }
-
-    final class SizedPopUpButton: NSPopUpButton {
-        // Explanations in the menu can be longer than the selected title. Keep the
-        // row's control a fixed width instead of growing to the longest item.
-        override var intrinsicContentSize: NSSize { NSSize(width: 180, height: super.intrinsicContentSize.height) }
-    }
-
-    @MainActor
-    final class Coordinator: NSObject {
-        var onSelect: (ButtonAction) -> Void
-
-        init(onSelect: @escaping (ButtonAction) -> Void) {
-            self.onSelect = onSelect
-        }
-
-        @objc func selectAction(_ sender: NSPopUpButton) {
-            guard sender.isEnabled, sender.identifier?.rawValue == "siri" else { return }
-            guard let raw = sender.selectedItem?.representedObject as? String,
-                  let action = ButtonAction(rawValue: raw), action.isAssignableToSiriButton else { return }
-            onSelect(action)
-        }
     }
 }
 

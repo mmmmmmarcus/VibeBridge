@@ -2,6 +2,8 @@ import SwiftUI
 import RemoteAudioProtocol
 
 struct SoundcorePane: View {
+    let outputDevice: String?
+    let installDriver: () -> Void
     @ObservedObject private var microphone = SoundcoreManager.shared
     @ObservedObject private var siri = SiriBridge.shared
     var body: some View {
@@ -31,20 +33,26 @@ struct SoundcorePane: View {
                 Text("After connecting once, VibeBridge reconnects when Soundcore Work is nearby and available. Disconnect pauses automatic reconnect until you choose Reconnect or reopen VibeBridge. Keep the phone Bluetooth connection off; its app pairing can stay intact.")
             }
             Section {
-                Toggle("Use as Virtual Microphone", isOn: Binding(
-                    get: { microphone.bridging }, set: { microphone.setSystemInput($0) }
-                ))
-                .disabled(siri.armed || !microphone.ready || (microphone.microphoneActive && !microphone.bridging))
+                if outputDevice == nil && !microphone.bridging {
+                    SettingsRow(title: "Virtual Microphone", subtitle: "Install the included audio driver to stream to another app.") {
+                        Button("Install Driver…", action: installDriver)
+                    }
+                } else {
+                    Toggle("Use as Virtual Microphone", isOn: Binding(
+                        get: { microphone.bridging }, set: { microphone.setSystemInput($0) }
+                    ))
+                    .disabled(siri.armed || !microphone.ready || (microphone.microphoneActive && !microphone.bridging))
+                }
                 if microphone.bridging {
                     ProgressView(value: Double(min(1, microphone.level * 10)))
                         .accessibilityLabel("Soundcore input level")
                 }
             } footer: {
-                Text("Choose \(AudioRoute.current()?.name ?? "VibeBridge") in your voice app. Streaming continues until you turn it off or disconnect. The device may keep a recording.")
+                Text("Choose \(outputDevice ?? "VibeBridge") in your voice app. Streaming continues until you turn it off or disconnect. The device may keep a recording.")
             }
             if siri.armed { Text("Stop the Siri Remote microphone before using Soundcore Work.") }
             Section {
-                SoundcoreHoldButton()
+                SoundcoreHoldButton().disabled(outputDevice == nil && !microphone.bridging)
             } header: { Text("Hold or Tap to Talk") }
             VoiceInputGainSection(device: .soundcore)
             VoiceReleaseBufferSection(device: .soundcore)
