@@ -175,12 +175,11 @@ extension ButtonAction {
         case .rightKey: return "Right Arrow"
         case .escKey: return "Escape"
         case .ctrlC: return "Control + C"
-        case .computerUse: return "Computer Use"
         case .audioOnly: return "Audio only"
         case .spaceKey: return "Space"
         case .rightCmd: return "Right Command"
         case .rightOpt: return "Right Option"
-        case .launchAgentClient: return "Codex / Claude"
+        case .switchCodexClaude: return "Codex / Claude"
         case .bulletIndent: return "Indent"
         case .bulletOutdent: return "Outdent"
         case .slashOrModifier: return "Skill / Modifier"
@@ -207,7 +206,7 @@ struct SettingsDiagnostics: Equatable {
         var appLogAvailable: Bool
     }
 
-    /// A setup step the user still has to finish. Settings shows the Helper and Audio Driver
+    /// A setup step the user still has to finish. Diagnostics shows the Helper and Audio Driver
     /// rows only while one of these exists, plus the red Fix pill that opens its guide.
     enum SetupIssue: Equatable, Identifiable {
         case helperNotSetUp
@@ -227,12 +226,11 @@ struct SettingsDiagnostics: Equatable {
     var attention: String?
     var helper = "Checking…"
     var bridgeRunning = false
+    var remoteConnected = false
     var setupIssues: [SetupIssue] = []
     var report: Report?
 
-    /// The same health rules as the status menu's setup banners: the helper
-    /// needs action until it is approved, and the driver counts as present as soon as any
-    /// supported output device (VibeBridge, BlackHole 2ch) exists.
+    /// Diagnostics reports missing helper approval and missing loopback devices independently.
     static func setupIssues(helper: PrivilegedHelperState, outputDeviceName: String?) -> [SetupIssue] {
         var issues: [SetupIssue] = []
         switch helper {
@@ -257,8 +255,8 @@ struct SettingsDiagnostics: Equatable {
                 ? "Restart your Mac to load the installed audio driver."
                 : "Install the included virtual microphone. macOS will ask for approval."
         case .helperNotSetUp: return "Set up the helper to read Siri Remote audio."
-        case .helperAwaitingApproval: return "Allow VibeBridge in Login Items & Extensions, then click Start."
-        case nil: return "Ready to start"
+        case .helperAwaitingApproval: return "Allow VibeBridge in Login Items & Extensions."
+        case nil: return remoteConnected ? "Starting automatically…" : "Waiting for a Siri Remote to connect"
         }
     }
 
@@ -291,23 +289,20 @@ struct SettingsActions {
     /// Adds a profile for the app (bundle identifier, display name) and starts editing it.
     var addProfile: (String, String) -> Void = { _, _ in }
     var removeProfile: (String) -> Void = { _ in }
-    var toggleBridge: () -> Void = {}
     var copyDiagnostics: () -> Void = {}
     var openAppLog: () -> Void = {}
     var refreshDiagnostics: () -> Void = {}
     var showDiagnostics: () -> Void = {}
     var showOnboarding: () -> Void = {}
-    var openAgentPanel: () -> Void = {}
 }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     // Legacy raw values remain readable; only current tabs appear in the sidebar.
-    case agent, remote, remoteGlass, device, soundcore, about
+    case remote, remoteGlass, device, soundcore, about
     var id: String { rawValue }
-    static let systemTabs: [SettingsTab] = [.agent]
     static let deviceTabs: [SettingsTab] = [.remoteGlass, .remote, .soundcore]
     static let appTabs: [SettingsTab] = [.about]
-    static let allCases = systemTabs + deviceTabs + appTabs
+    static let allCases = deviceTabs + appTabs
 
     var remoteGeneration: RemoteGeneration? {
         switch self {
@@ -320,7 +315,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .remote, .device: return "Siri Remote · Aluminum"
         case .remoteGlass: return "Siri Remote · Glass"
-        case .agent: return "Computer Use"
         case .soundcore: return "Soundcore Work"
         case .about: return "About"
         }
@@ -336,7 +330,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .remote, .device: return "appletvremote.gen2"
         case .remoteGlass: return "appletvremote.gen1"
-        case .agent: return "cursorarrow.motionlines"
         case .soundcore: return "mic"
         case .about: return "info.circle"
         }

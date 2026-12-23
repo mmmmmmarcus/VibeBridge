@@ -11,11 +11,10 @@ final class BridgeSetupTests: XCTestCase {
         XCTAssertEqual(PrivilegedHelperState(status: .notFound, bundled: false), .unsupported)
     }
 
-    @MainActor func testFreshSetupNeverStartsCaptureOrSkipsApproval() throws {
+    @MainActor func testFreshSetupInstallsDriverBeforeHelperApproval() throws {
         var calls = [String]()
         let actions = SettingsActions(setUpHelper: { calls.append("helper") },
-                                      installDriver: { calls.append("driver") },
-                                      toggleBridge: { calls.append("capture") })
+                                      installDriver: { calls.append("driver") })
         var diagnostics = SettingsDiagnostics()
         diagnostics.setupIssues = SettingsDiagnostics.setupIssues(helper: .notRegistered, outputDeviceName: nil)
         let first = try XCTUnwrap(diagnostics.nextSetupIssue)
@@ -35,7 +34,7 @@ final class BridgeSetupTests: XCTestCase {
         XCTAssertEqual(calls, ["driver", "helper"])
     }
 
-    func testBlackHoleSkipsInstallationAndStopAlwaysRemainsAvailable() {
+    func testBlackHoleSkipsInstallationAndRunningBridgeHidesSetup() {
         var diagnostics = SettingsDiagnostics()
         diagnostics.setupIssues = SettingsDiagnostics.setupIssues(helper: .ready, outputDeviceName: "BlackHole 2ch")
         XCTAssertNil(diagnostics.nextSetupIssue)

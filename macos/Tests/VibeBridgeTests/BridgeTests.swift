@@ -56,7 +56,7 @@ extension BridgeTests {
     func testOnlyThirdPartySiriActionsAreOffered() {
         let choices = ButtonAction.allCases.filter(\.isAssignableToSiriButton)
         XCTAssertEqual(choices.map { HoldKey($0) }, [.space, .command, .option, .none])
-        XCTAssertEqual(SettingsTab.allCases, [.agent, .remoteGlass, .remote, .soundcore, .about])
+        XCTAssertEqual(SettingsTab.allCases, [.remoteGlass, .remote, .soundcore, .about])
     }
 
     func testRemoteControlEventsRequireKnownSourceAndFreshPress() throws {

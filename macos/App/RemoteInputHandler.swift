@@ -60,11 +60,6 @@ final class RemoteInputHandler {
     /// Generation per physical remote, keyed by `RemoteInterfaceDescriptor.deviceKey`.
     private var deviceGenerations: [String: RemoteGeneration] = [:]
 
-    /// Which remote family is currently attached. Drives the button profile and the
-    /// microphone path; `.unknown` until at least one interface is open.
-    private var siriTaps: [String: ComputerUseDoubleTap] = [:]
-    var onSiriDoublePress: (() -> Void)?
-    var onAgentRequested: (() -> Void)?
     var onAdvancedButton: ((String, Bool, String, RemoteGeneration) -> Bool)?
     /// Observe the native HID edge before menu/AX/bridge work can re-enter the event loop.
     var onHIDMediaButton: ((String, Bool, UInt64, UInt64) -> Void)?
@@ -72,6 +67,9 @@ final class RemoteInputHandler {
     private(set) var generation: RemoteGeneration = .unknown
 
     var onGenerationChanged: ((RemoteGeneration) -> Void)?
+    var wirelessRemoteKeys: Set<String> {
+        Set(deviceGenerations.compactMap { $0.value == .unknown ? nil : $0.key })
+    }
     var onConnectedFamiliesChanged: (([RemoteGeneration: String]) -> Void)?
     /// The Bluetooth name of the remote the menu describes, or nil when it cannot be read.
     var onRemoteNameChanged: ((String?) -> Void)?
@@ -700,14 +698,7 @@ final class RemoteInputHandler {
         }
 
         // The audio session owns the Siri shortcut through the final buffered sample.
-        let deviceKey = interfaceID.flatMap { interfaceDescriptors[$0]?.deviceKey } ?? "hid"
-        if buttonName == "siri" {
-            if siriTaps[deviceKey, default: ComputerUseDoubleTap()].update(
-                down: isPressed, now: ProcessInfo.processInfo.systemUptime
-            ) { onSiriDoublePress?() }
-            return
-        }
-        if isPressed { siriTaps[deviceKey]?.reset() }
+        if buttonName == "siri" { return }
 
         // Volume keys on the Siri Remote also travel over BT AVRCP absolute-volume, which
         // coreaudiod honors below cghidEventTap. Track both press and release so the
@@ -843,8 +834,8 @@ final class RemoteInputHandler {
             sendKey(kVK_ANSI_Z, flags: [.maskCommand, .maskShift])
         case .ctrlC:
             sendKey(kVK_ANSI_C, flags: .maskControl)
-        case .launchAgentClient:
-            toggleAgentClient()
+        case .switchCodexClaude:
+            toggleCodexClaude()
         case .skillPicker:
             sendSkillPickerTrigger()
         case .slashSkill:
@@ -863,7 +854,6 @@ final class RemoteInputHandler {
             // Quick tap types the focused app's skill-picker trigger; holding
             // arms the button as a modifier for the chords in `modifierChord(for:)`.
             beginModifierHold(button: button) { [weak self] in self?.sendSkillPickerTrigger() }
-        case .computerUse: onAgentRequested?()
         case .audioOnly, .spaceKey, .rightCmd, .rightOpt:
             break // handled above
         }
@@ -933,7 +923,7 @@ final class RemoteInputHandler {
     enum ModifierChord: Equatable {
         /// Select everything and delete it (Cmd+A, Backspace).
         case clearInput
-        /// Esc — the "stop the current task" convention in agent apps.
+        /// Send Escape to the foreground app.
         case escape
     }
 
@@ -1092,13 +1082,12 @@ final class RemoteInputHandler {
         }
     }
 
-    /// Bundle identifiers of the agent desktop clients this remote can summon.
     nonisolated private static let codexBundleID = "com.openai.codex" // Also shipped locally as ChatGPT.app
     nonisolated private static let claudeBundleID = "com.anthropic.claudefordesktop"
 
-    /// Brings a coding-agent client to the front. If neither is frontmost, Codex comes up;
+    /// Switches between Codex and Claude. If neither is frontmost, Codex comes up;
     /// otherwise it toggles to the other one. Falls back to whichever is installed.
-    private func toggleAgentClient() {
+    private func toggleCodexClaude() {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let preferred: String
         let fallback: String
@@ -1126,14 +1115,13 @@ final class RemoteInputHandler {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-        rmDebug("🚀 Activating agent client \(bundleID)")
+        rmDebug("🚀 Activating app \(bundleID)")
         return true
     }
 
     private func resetButtonState() {
         stopAllHoldTimers()
         buttonState.removeAll()
-        siriTaps.removeAll()
     }
 
     private func releaseAllPendingTapKeys() {
@@ -1237,26 +1225,5 @@ private func featureEnableCallback(
             usage: usage,
             variant: variant
         )
-    }
-}
-
-struct ComputerUseDoubleTap {
-    private var downAt: TimeInterval?
-    private var firstRelease: TimeInterval?
-    private(set) var shortRelease = false
-    mutating func reset() { downAt = nil; firstRelease = nil; shortRelease = false }
-    mutating func update(down: Bool, now: TimeInterval) -> Bool {
-        shortRelease = false
-        if down { if downAt == nil { downAt = now }; return false }
-        guard let start = downAt else { return false }
-        downAt = nil
-        guard now >= start, now - start <= 0.22 else { firstRelease = nil; return false }
-        shortRelease = true
-        if let previous = firstRelease, start >= previous, now - previous <= 0.45 {
-            firstRelease = nil
-            return true
-        }
-        firstRelease = now
-        return false
     }
 }

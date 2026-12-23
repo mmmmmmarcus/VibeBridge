@@ -94,7 +94,7 @@ func restoreAccessoryPolicy(closing window: NSWindow?) {
     let otherWindow = NSApp.windows.contains {
         $0 !== window && ($0.isVisible || $0.isMiniaturized) && setupIDs.contains($0.identifier?.rawValue ?? "")
     }
-    if !otherWindow && !DockPresence.computerUseHoldsDock { NSApp.setActivationPolicy(.accessory) }
+    if !otherWindow { NSApp.setActivationPolicy(.accessory) }
 }
 
 @MainActor
@@ -128,8 +128,8 @@ private struct OnboardingView: View {
                 .accessibilityHidden(true)
             Text("Welcome to VibeBridge")
                 .font(.system(size: 19, weight: .semibold)).foregroundStyle(.primary)
-            Text("Use your Siri Remote or Soundcore Work as a microphone in your Mac apps.")
-            Text("Find device settings and Computer Use in the menu bar.")
+            Text("Hold Siri to speak. Soundcore Work streams whenever connected and may save recordings on the device.")
+            Text("Click the bridge in the menu bar to open Settings.")
         }
         .font(.callout)
         .multilineTextAlignment(.center)
@@ -151,7 +151,7 @@ private struct OnboardingView: View {
             permission("Input Monitoring", "Read Siri Remote buttons.", granted: model.access.input,
                        action: actions.requestInput)
             Divider()
-            permission("Accessibility", "Use shortcuts and control apps.", granted: model.access.accessibility,
+            permission("Accessibility", "Send shortcuts and move the cursor.", granted: model.access.accessibility,
                        action: actions.requestAccessibility)
         }
     }

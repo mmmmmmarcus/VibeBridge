@@ -3,12 +3,6 @@ import SwiftUI
 
 // MARK: - Technical drawings
 
-/// What a drawing calls out. Each maps to the physical control that performs the job on the
-/// drawn remote family, matching `RemoteButtonMapping`.
-enum BlueprintHighlight: Equatable {
-    case computerUse, touchSurface
-}
-
 /// Front-view geometry in millimetres. Proportions follow the published remote dimensions;
 /// control positions are schematic.
 private struct RemoteGeometry {
@@ -38,22 +32,12 @@ private struct RemoteGeometry {
             touch: nil, ring: (CGPoint(x: 17.75, y: 33), 14, 6),
             sideSiri: CGRect(x: 35.5, y: 24, width: 1.4, height: 14))
     }
-
-    /// Anchor of the called-out control, in millimetres.
-    func anchor(for highlight: BlueprintHighlight) -> CGPoint? {
-        let glass = touch != nil
-        switch highlight {
-        case .computerUse: return glass ? nil : circles["playPause"]?.center
-        case .touchSurface: return glass ? CGPoint(x: 30, y: 23) : ring.map { CGPoint(x: $0.center.x + 10, y: $0.center.y) }
-        }
-    }
 }
 
 /// Draws a remote front view in local millimetres onto a context already scaled to mm.
 private struct RemoteDrawing {
     let geometry: RemoteGeometry
-    let highlight: BlueprintHighlight
-    let touchProgress: Double?
+    let touchProgress: Double
 
     func draw(in context: GraphicsContext, scale: CGFloat) {
         let ink = Color.primary.opacity(0.78), fine = Color.primary.opacity(0.42)
@@ -80,12 +64,10 @@ private struct RemoteDrawing {
 
         if let touch = g.touch {
             var split = Path(); split.move(to: CGPoint(x: 0, y: touch.maxY)); split.addLine(to: CGPoint(x: g.size.width, y: touch.maxY))
-            if highlight == .touchSurface {
-                let area = Path(roundedRect: touch.insetBy(dx: 1.6, dy: 1.6), cornerRadius: g.corner - 1.6)
-                context.fill(area, with: .color(wash))
-                context.stroke(area, with: .style(Color.accentColor.opacity(0.6)),
-                               style: StrokeStyle(lineWidth: hair, dash: [2, 1.2]))
-            }
+            let area = Path(roundedRect: touch.insetBy(dx: 1.6, dy: 1.6), cornerRadius: g.corner - 1.6)
+            context.fill(area, with: .color(wash))
+            context.stroke(area, with: .style(Color.accentColor.opacity(0.6)),
+                           style: StrokeStyle(lineWidth: hair, dash: [2, 1.2]))
             context.stroke(split, with: .color(ink), lineWidth: hair)
         }
         if let ring = g.ring {
@@ -93,16 +75,14 @@ private struct RemoteDrawing {
                                                width: ring.outer * 2, height: ring.outer * 2))
             let inner = Path(ellipseIn: CGRect(x: ring.center.x - ring.inner, y: ring.center.y - ring.inner,
                                                width: ring.inner * 2, height: ring.inner * 2))
-            if highlight == .touchSurface { emphasise(outer) }
-            else { context.stroke(outer, with: .color(ink), lineWidth: line) }
+            emphasise(outer)
             context.fill(inner, with: .color(Color(nsColor: .windowBackgroundColor)))
             context.stroke(inner, with: .color(ink), lineWidth: line)
         }
 
-        let highlighted = highlight == .computerUse && g.touch == nil ? "playPause" : nil
         for key in g.circles.keys.sorted() {
             guard let path = circle(key) else { continue }
-            if key == highlighted { emphasise(path) } else { context.stroke(path, with: .color(ink), lineWidth: line) }
+            context.stroke(path, with: .color(ink), lineWidth: line)
         }
         let volume = Path(roundedRect: g.volume, cornerRadius: g.volume.width / 2)
         context.stroke(volume, with: .color(ink), lineWidth: line)
@@ -113,7 +93,7 @@ private struct RemoteDrawing {
         signs.move(to: CGPoint(x: minus.x - 1.6, y: minus.y)); signs.addLine(to: CGPoint(x: minus.x + 1.6, y: minus.y))
         context.stroke(signs, with: .color(fine), lineWidth: hair)
 
-        if let touchProgress { drawTouch(progress: touchProgress, in: context, scale: scale) }
+        drawTouch(progress: touchProgress, in: context, scale: scale)
     }
 
     /// A fingertip and its trail: straight across the glass surface, around the clickpad ring.
@@ -138,12 +118,9 @@ private struct RemoteDrawing {
     }
 }
 
-/// Front-view technical drawing with an optional callout balloon.
-struct RemoteBlueprint: View {
+private struct RemoteBlueprint: View {
     let generation: RemoteGeneration
-    let highlight: BlueprintHighlight
-    var symbol: String? = nil
-    var touchProgress: Double? = nil
+    let touchProgress: Double
 
     var body: some View {
         Canvas { context, size in
@@ -162,28 +139,8 @@ struct RemoteBlueprint: View {
             var remote = context
             remote.translateBy(x: origin.x, y: origin.y)
             remote.scaleBy(x: scale, y: scale)
-            RemoteDrawing(geometry: geometry, highlight: highlight, touchProgress: touchProgress)
+            RemoteDrawing(geometry: geometry, touchProgress: touchProgress)
                 .draw(in: remote, scale: scale)
-
-            if let symbol, let anchor = geometry.anchor(for: highlight) {
-                let point = CGPoint(x: origin.x + anchor.x * scale, y: origin.y + anchor.y * scale)
-                let balloon = CGPoint(x: origin.x + drawn.width + 30, y: min(max(point.y, 16), size.height - 16))
-                var leader = Path()
-                leader.move(to: point); leader.addLine(to: CGPoint(x: balloon.x - 11, y: balloon.y))
-                context.stroke(leader, with: .color(Color.accentColor), lineWidth: 0.8)
-                context.fill(Path(ellipseIn: CGRect(x: point.x - 1.6, y: point.y - 1.6, width: 3.2, height: 3.2)),
-                             with: .color(Color.accentColor))
-                let circle = Path(ellipseIn: CGRect(x: balloon.x - 11, y: balloon.y - 11, width: 22, height: 22))
-                context.fill(circle, with: .color(Color(nsColor: .windowBackgroundColor)))
-                context.stroke(circle, with: .color(Color.accentColor), lineWidth: 1)
-                var glyph = context.resolve(Image(systemName: symbol))
-                glyph.shading = .color(Color.accentColor)
-                let glyphSize = glyph.size
-                let fit = min(11 / max(glyphSize.width, 1), 11 / max(glyphSize.height, 1))
-                let target = CGSize(width: glyphSize.width * fit, height: glyphSize.height * fit)
-                context.draw(glyph, in: CGRect(x: balloon.x - target.width / 2, y: balloon.y - target.height / 2,
-                                               width: target.width, height: target.height))
-            }
         }
     }
 }
@@ -198,7 +155,7 @@ struct CursorDemo: View {
         TimelineView(.animation(paused: reduceMotion)) { timeline in
             let progress = reduceMotion ? 0.6 : Self.progress(at: timeline.date)
             HStack(spacing: 14) {
-                RemoteBlueprint(generation: generation, highlight: .touchSurface, touchProgress: progress)
+                RemoteBlueprint(generation: generation, touchProgress: progress)
                     .frame(width: 64)
                 caretField(progress: progress)
             }

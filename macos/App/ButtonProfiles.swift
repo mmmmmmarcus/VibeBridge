@@ -112,8 +112,7 @@ struct ButtonProfileSet: Equatable, Sendable {
         update(id) { profile in profile.siriAction = profile.isGeneral ? (action ?? Self.siriDefault) : action }
     }
 
-    /// Appends a profile for the app, starting from its seed (the Skill trigger for Claude and
-    /// ChatGPT, nothing for anything else). Adding an app that already has one does nothing.
+    /// Add an empty profile unless the app already has one.
     mutating func add(bundleID: String, name: String) {
         guard !apps.contains(where: { $0.bundleID == bundleID }) else { return }
         apps.append(Self.seed(bundleID: bundleID, name: name))
@@ -159,8 +158,6 @@ struct ButtonProfileSet: Equatable, Sendable {
         remoteButtonDescriptors.first { $0.key == "siri" }?.defaultAction ?? .spaceKey
 
     /// A new app profile starts empty: every button follows General until the user changes it.
-    /// (Claude's and ChatGPT's seeds used to pin the Skill trigger on Play/Pause; Play/Pause
-    /// defaults to Esc since 2026-11-11, and `ButtonProfileStore` removed those seeds once.)
     static func seed(bundleID: String, name: String) -> ButtonProfile {
         ButtonProfile(bundleID: bundleID, name: name, siriAction: nil)
     }

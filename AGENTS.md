@@ -2,10 +2,13 @@
 
 Build a hardware bridge for third-party apps. Keep speech recognition, provider
 credentials, personal profiles and legacy app updates out of this repo.
-Keep Computer Use available for explicitly submitted commands.
+Keep task automation and model integrations out of the app.
 Use SwiftPM on Apple Silicon, macOS 27. Preserve verified device reconnect,
 model-specific audio handling, release tails and gain. Never change the system
-default microphone. Capture only on explicit user action. Never log audio or secrets.
+default microphone. Run the Siri bridge automatically only while a paired Siri
+Remote is connected. Require holding Siri for remote voice input. Route verified
+Soundcore Work connections automatically to the same virtual microphone.
+Never log audio or secrets.
 
 Protect the installed development app (`com.viberemote.app`), its permissions,
 preferences, pairings and `VibeRemoteAudio.driver`. Do not install or run

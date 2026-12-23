@@ -24,7 +24,6 @@ enum RemoteButtonMapping {
     static func defaultAction(button: String, generation: RemoteGeneration, siriAction: ButtonAction) -> ButtonAction {
         guard !generation.absentButtonKeys.contains(button) else { return .none }
         if button == AdvancedMenuInputState.trigger(for: generation) { return .advancedMenu }
-        if button == "playPause" { return .computerUse }
         if button == "select" {
             // During caret positioning the controller consumes this click to confirm.
             // Outside positioning only the old remote uses it as Enter (no Power key).
@@ -51,7 +50,7 @@ enum RemoteButtonMapping {
         else { return nil }
         let menu: [ButtonAction] = [.enterKey, .shiftEnter, .commandEnter, .backspace, .escKey, .ctrlC,
                                     .undo, .redo, .bulletIndent, .bulletOutdent, .skillPicker,
-                                    .slashSkill, .dollarSkill, .launchAgentClient, .computerUse, .none]
+                                    .slashSkill, .dollarSkill, .switchCodexClaude, .none]
         let baseline = defaultAction(button: button, generation: generation, siriAction: .spaceKey)
         return [baseline] + menu.filter { $0 != baseline }
     }

@@ -23,12 +23,12 @@ final class RemoteConnectionRecoveryTests: XCTestCase {
             XCTAssertFalse(Thread.isMainThread)
             entered.fulfill()
             XCTAssertEqual(release.wait(timeout: .now() + 2), .success)
-            return ["60:BE:C4:02:EB:CC"]
+            return [.init(address: "60:BE:C4:02:EB:CC", name: "Siri Remote", connected: true)]
         })
         for _ in 0..<10 {
             probe.refresh(authorization: .allowed) { addresses in
                 XCTAssertTrue(Thread.isMainThread)
-                XCTAssertEqual(addresses, ["60:BE:C4:02:EB:CC"])
+                XCTAssertEqual(addresses.map(\.address), ["60:BE:C4:02:EB:CC"])
                 delivered.fulfill()
             }
         }
@@ -49,15 +49,41 @@ final class RemoteConnectionRecoveryTests: XCTestCase {
             entered.fulfill()
             XCTAssertEqual(release.wait(timeout: .now() + 2), .success)
             returned.fulfill()
-            return ["60:BE:C4:02:EB:CC"]
+            return [.init(address: "60:BE:C4:02:EB:CC", name: "Siri Remote", connected: true)]
         })
         probe.refresh(authorization: .allowed) { _ in stale.fulfill() }
         await fulfillment(of: [entered], timeout: 1)
         probe.invalidate()
-        // Invalidation cannot cancel IOBluetooth; a later tick must not pile up reads.
-        probe.refresh(authorization: .allowed) { _ in stale.fulfill() }
         release.signal()
         await fulfillment(of: [returned], timeout: 1)
         await fulfillment(of: [stale], timeout: 0.05)
+    }
+
+    @MainActor
+    func testReconnectDuringBlockedReadQueuesOneFreshSnapshot() async {
+        let entered = expectation(description: "First read started")
+        let delivered = expectation(description: "Fresh snapshot delivered")
+        let release = DispatchSemaphore(value: 0)
+        let first = DispatchSemaphore(value: 0)
+        first.signal()
+        let probe = RemoteConnectionRecoveryProbe(read: {
+            if first.wait(timeout: .now()) == .success {
+                entered.fulfill()
+                XCTAssertEqual(release.wait(timeout: .now() + 2), .success)
+                return []
+            }
+            return [.init(address: "01:23:45:67:89:AB", name: "Siri Remote", connected: true)]
+        })
+        probe.refresh(authorization: .allowed) { _ in XCTFail("Stale snapshot") }
+        await fulfillment(of: [entered], timeout: 1)
+        probe.invalidate()
+        for _ in 0..<10 {
+            probe.refresh(authorization: .allowed) { devices in
+                XCTAssertEqual(devices.map(\.connected), [true])
+                delivered.fulfill()
+            }
+        }
+        release.signal()
+        await fulfillment(of: [delivered], timeout: 1)
     }
 }

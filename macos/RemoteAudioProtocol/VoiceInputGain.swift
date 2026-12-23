@@ -1,6 +1,6 @@
 import Foundation
 
-/// Per-device software gain, latched for a capture and applied before output and metering.
+/// Per-device software gain, applied before output and metering.
 public struct VoiceInputGain: Equatable, Sendable {
     public static let range: ClosedRange<Double> = 0...24
     public let decibels: Double

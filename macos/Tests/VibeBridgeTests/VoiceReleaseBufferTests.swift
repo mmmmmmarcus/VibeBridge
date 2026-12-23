@@ -23,20 +23,4 @@ final class VoiceReleaseBufferTests: XCTestCase {
             XCTAssertEqual(VoiceReleaseBuffer(duration: bad).duration, 1)
         }
     }
-
-    func testRepressCancelAndStaleTimerCannotEndLaterHold() throws {
-        var countdown = VoiceReleaseCountdown()
-        let first = try XCTUnwrap(countdown.begin(now: 10, duration: 1))
-        XCTAssertNil(countdown.begin(now: 10.2, duration: 1), "Duplicate release must not extend recording")
-        XCTAssertFalse(countdown.consume(first, now: 10.9))
-        XCTAssertTrue(countdown.cancel(), "Re-press keeps the microphone running")
-        let second = try XCTUnwrap(countdown.begin(now: 11, duration: 2))
-        XCTAssertFalse(countdown.consume(first, now: 12), "Old timer cannot pause the resumed sentence")
-        XCTAssertFalse(countdown.consume(second, now: 12.9))
-        XCTAssertTrue(countdown.consume(second, now: 13))
-        XCTAssertFalse(countdown.consume(second, now: 13.1))
-        let cancelled = try XCTUnwrap(countdown.begin(now: 14, duration: 0.1))
-        countdown.cancel()
-        XCTAssertFalse(countdown.consume(cancelled, now: 15), "Cancel/disconnect bypasses the buffer")
-    }
 }

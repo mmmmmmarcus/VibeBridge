@@ -30,15 +30,25 @@ final class ButtonProfileTests: XCTestCase {
         XCTAssertFalse(set.inherits("siri", profile: id, generation: .aluminumClickpad))
     }
 
-    func testDefaultsStartClaudeAndChatGPTEmptyWithPlayPauseComputerUse() {
+    func testPlayPauseDefaultsToUnassignedOnAluminumAndAdvancedMenuOnGlass() {
         let set = ButtonProfileSet.defaults()
         XCTAssertEqual(set.all.map(\.name), ["General", "Claude", "ChatGPT"])
-        // Play/Pause opens Computer Use everywhere by default since 2026-11-13; seeds pin nothing.
         for id in [ButtonProfile.generalID, ButtonProfileSet.claudeBundleID, ButtonProfileSet.chatGPTBundleID] {
-            XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad, profile: id), .computerUse)
+            XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad, profile: id), .none)
+            XCTAssertEqual(set.action(button: "playPause", generation: .glassTouchSurface, profile: id), .advancedMenu)
         }
         XCTAssertTrue(set.profile(id: ButtonProfileSet.claudeBundleID)?.overrides.isEmpty == true)
         XCTAssertTrue(set.isAtDefaults(ButtonProfileSet.claudeBundleID))
+    }
+
+    func testRetiredActionFallsBackWithoutLosingOtherMappings() {
+        let overrides = ButtonProfileStore.decodeOverrides([
+            "aluminumClickpad": ["playPause": "Retired action", "power": ButtonAction.undo.rawValue]
+        ])
+        XCTAssertEqual(overrides[.aluminumClickpad], ["power": .undo])
+        let set = ButtonProfileSet.defaults(generalOverrides: overrides)
+        XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad,
+                                  profile: ButtonProfile.generalID), .none)
     }
 
     func testRetiredSkillSeedsAreRemovedOnceAndLaterChoicesKept() throws {
@@ -52,9 +62,9 @@ final class ButtonProfileTests: XCTestCase {
                        "overrides": ["aluminumClickpad": ["playPause": "Skill Picker: $"]]]],
                      forKey: ButtonProfileStore.appsKey)
         var set = ButtonProfileStore.load(defaults)
-        XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad, profile: ButtonProfileSet.claudeBundleID), .computerUse)
+        XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad, profile: ButtonProfileSet.claudeBundleID), .none)
         XCTAssertEqual(set.action(button: "power", generation: .aluminumClickpad, profile: ButtonProfileSet.claudeBundleID), .undo)
-        XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad, profile: ButtonProfileSet.chatGPTBundleID), .computerUse)
+        XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad, profile: ButtonProfileSet.chatGPTBundleID), .none)
         // Choosing Skill again afterwards is kept: the migration runs once.
         set.set(.slashSkill, for: "playPause", generation: .aluminumClickpad, profile: ButtonProfileSet.claudeBundleID)
         ButtonProfileStore.save(set, defaults)
@@ -115,7 +125,7 @@ final class ButtonProfileTests: XCTestCase {
         set.set(.undo, for: "playPause", generation: .aluminumClickpad, profile: ButtonProfileSet.claudeBundleID)
         XCTAssertFalse(set.isAtDefaults(ButtonProfileSet.claudeBundleID))
         set.restore(ButtonProfileSet.claudeBundleID)
-        XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad, profile: ButtonProfileSet.claudeBundleID), .computerUse)
+        XCTAssertEqual(set.action(button: "playPause", generation: .aluminumClickpad, profile: ButtonProfileSet.claudeBundleID), .none)
         set.add(bundleID: ButtonProfileSet.claudeBundleID, name: "Duplicate")
         XCTAssertEqual(set.apps.count, 2, "adding an app that already has a profile does nothing")
         set.remove(ButtonProfileSet.claudeBundleID)

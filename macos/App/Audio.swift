@@ -4,7 +4,7 @@ import os
 import RemoteAudioProtocol
 
 final class SoundcoreAudioSource: @unchecked Sendable {
-    private let gain: VoiceInputGain
+    private var gain: VoiceInputGain
     private let lock = NSLock()
     private var callback: (@Sendable ([Float]) -> Void)?
     private let converter: AVAudioConverter
@@ -31,6 +31,10 @@ final class SoundcoreAudioSource: @unchecked Sendable {
         converter.primeInfo = AVAudioConverterPrimeInfo(leadingFrames: 0, trailingFrames: 0)
         self.converter = converter
         callback = onSamples
+    }
+
+    func updateGain(_ value: VoiceInputGain) {
+        lock.withLock { gain = value }
     }
 
     func append(_ decrypted: Data) throws -> Float {
@@ -114,7 +118,10 @@ final class VirtualMicrophone {
     var queuedSeconds: Double { stream.withLock { Double($0.pcm.count) / 48_000 + 0.06 } }
     var failed: Bool { stream.withLock { $0.failed } }
 
+    let device: AudioRoute
+
     init(device: AudioRoute, siri: Bool = false) throws {
+        self.device = device
         let rate = siri ? 48_000 : 16_000
         let packetSize = rate / 50
         stream = OSAllocatedUnfairLock(initialState: State(pcm: LivePCM(capacity: packetSize * (siri ? 100 : 8))))

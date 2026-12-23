@@ -3,8 +3,6 @@ import HelperProtocol
 import RemoteAudioProtocol
 import ServiceManagement
 import SwiftUI
-import IOBluetooth
-import CoreBluetooth
 
 enum HoldKey: String, CaseIterable {
     case none = "Audio only", option = "Right Option", command = "Right Command", space = "Space"
@@ -70,11 +68,6 @@ enum PrivilegedHelperState {
     }
 }
 
-struct MicrophoneBridgeStatus {
-    let running: Bool
-    let outputDeviceName: String?
-}
-
 @MainActor
 final class SiriBridge: ObservableObject {
     @Published private(set) var status = "Off"
@@ -84,6 +77,11 @@ final class SiriBridge: ObservableObject {
     private let service = SMAppService.daemon(plistName: Identity.helper + ".plist")
     private var connection: NSXPCConnection?
     private var session = UUID()
+    var activeSession: UUID? { armed ? session : nil }
+    private var activeRoute: AudioRoute?
+    private var retryAfter: TimeInterval = 0
+    private(set) var remoteConnected = false
+    var onSetupChanged: (() -> Void)?
     private var output: VirtualMicrophone?
     private var decoder: OpusDecoder?
     private var gain = VoiceInputGain()
@@ -128,16 +126,13 @@ final class SiriBridge: ObservableObject {
             SMAppService.openSystemSettingsLoginItems()
         case .ready:
             status = "Off"
+            onSetupChanged?()
         case .notRegistered:
             status = "Registration pending. Check Login Items & Extensions."
             SMAppService.openSystemSettingsLoginItems()
         case .unsupported:
             status = "Helper missing. Reinstall VibeBridge in Applications."
         }
-    }
-
-    func menuStatus() -> MicrophoneBridgeStatus {
-        MicrophoneBridgeStatus(running: armed, outputDeviceName: AudioRoute.current()?.name)
     }
 
     func diagnostics(remote: String?) -> SettingsDiagnostics {
@@ -151,6 +146,7 @@ final class SiriBridge: ObservableObject {
         }
         state.attention = status
         state.bridgeRunning = armed
+        state.remoteConnected = remoteConnected
         state.setupIssues = SettingsDiagnostics.setupIssues(helper: helperState, outputDeviceName: route)
         if !armed && status == "Off" {
             state.attention = state.setupHint
@@ -166,45 +162,48 @@ final class SiriBridge: ObservableObject {
         if value && speaking { finish() }
     }
 
-    func recoverIfArmed() {
-        guard armed, !speaking else { return }
-        stop()
-        // Wake and reconnect must never launch setup or request authorization.
-        guard AudioRoute.current() != nil, helperState == .ready else { return }
-        toggle(interactive: false)
+    func disconnected() {
+        guard remoteConnected || armed else { return }
+        remoteConnected = false
+        retryAfter = 0
+        if armed { stop() } else { status = "Off" }
     }
 
-    private static func remoteLabels() -> Set<String> {
-        guard CBManager.authorization == .allowedAlways else { return [] }
-        let devices = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
-        let names = devices.compactMap { $0.name }.map { String($0.prefix(17)) }
-        return Set(devices.compactMap { device in
-            guard let name = device.name, name.lowercased().contains("remote") || name.lowercased().contains("siri") else { return nil }
-            let label = String(name.prefix(17))
-            return names.filter { $0 == label }.count == 1 ? label : nil
-        })
+    /// Only a fresh connection snapshot may open the helper. These paths never
+    /// register a daemon, open Installer or ask for permissions.
+    func synchronize(_ remotes: SiriRemoteConnection, recover: Bool) {
+        guard !remotes.addresses.isEmpty else { disconnected(); return }
+        let newlyConnected = !remoteConnected
+        remoteConnected = true
+        let route = AudioRoute.current()
+        let action = remotes.action(armed: armed, speaking: speaking,
+                                    ready: helperState == .ready && route != nil,
+                                    needsRecovery: recover || remotes.labels != labels || activeRoute != route)
+        switch action {
+        case .idle:
+            if newlyConnected { status = "Off" }
+            return
+        case .stop:
+            stop()
+            return
+        case .restart: stop()
+        case .start: break
+        }
+        guard let route, ProcessInfo.processInfo.systemUptime >= retryAfter else { return }
+        start(route: route, labels: remotes.labels)
     }
 
-    func toggle(interactive: Bool = true) {
-        if armed { stop(); return }
-        guard !SoundcoreManager.shared.microphoneActive else { status = "Stop Soundcore Work first."; return }
-        guard let route = AudioRoute.current() else {
-            if interactive { AudioRoute.openInstaller() }
-            return
-        }
-        guard helperState == .ready else {
-            if interactive { setUpHelper() }
-            return
-        }
-        labels = Self.remoteLabels()
+    private func start(route: AudioRoute, labels: Set<String>) {
+        self.labels = labels
         do {
             output = try VirtualMicrophone(device: route, siri: true)
         } catch {
-            status = "Cannot open \(route.name). Check the device in Audio MIDI Setup."
+            stop("Cannot open \(route.name). Check the device in Audio MIDI Setup.")
             return
         }
         let token = UUID()
         session = token
+        activeRoute = route
         armed = true
         waitingForCapture = true
         status = "Waiting for live Bluetooth traffic…"
@@ -307,6 +306,9 @@ final class SiriBridge: ObservableObject {
         connection = nil
         output?.stop()
         output = nil
+        activeRoute = nil
+        // A broken helper must not relaunch for each HID interface or focus event.
+        retryAfter = message == "Off" ? 0 : ProcessInfo.processInfo.systemUptime + 15
         armed = false
         onReset?()
         status = message

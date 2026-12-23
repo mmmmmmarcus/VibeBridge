@@ -60,31 +60,20 @@ struct SettingsRootView: View {
                     RemotePane(model: model, setSiriAction: setSiriAction,
                                restoreDefaults: restoreDefaults, actions: actions,
                                setIdleTimeout: { timeout in setIdleTimeout(timeout) })
-                case .agent: AgentPane(generation: model.snapshot.generation,
-                                       openPanel: actions.openAgentPanel)
-                case .soundcore: SoundcorePane(outputDevice: model.diagnostics.report?.outputDevice,
-                                                installDriver: actions.installDriver)
-                case .about: AboutPane(model: model, actions: actions)
+                case .soundcore: SoundcorePane()
+                case .about: AboutPane(actions: actions)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Panes already draw their title inside the transparent title-bar band; the content
-            // column joins them so the pill below can line up with that title.
+            // Align the profile picker with the title in the transparent title bar.
             .ignoresSafeArea(edges: .top)
             .overlay(alignment: .topTrailing) {
-                // The title-bar band's corner: the setup fix on every pane, and the Controls pane's
-                // profile switcher (user's request, 2026-11-11), both Liquid Glass capsules.
-                HStack(spacing: SettingsMetrics.sm) {
-                    if model.tab.remoteGeneration != nil {
-                        SetupIssuePill(diagnostics: model.diagnostics, actions: actions)
-                        ProfilePicker(snapshot: model.snapshot, actions: actions)
-                    }
+                if model.tab.remoteGeneration != nil {
+                    ProfilePicker(snapshot: model.snapshot, actions: actions)
+                        .padding(.top, SettingsMetrics.xxl - 2)
+                        .padding(.trailing, SettingsMetrics.xxl)
+                        .ignoresSafeArea(edges: .top)
                 }
-                .padding(.top, SettingsMetrics.xxl - 2)
-                .padding(.trailing, SettingsMetrics.xxl)
-                // Same band as the pane title, which also ignores the title-bar safe area;
-                // without this the capsules sat a title bar's height below the title.
-                .ignoresSafeArea(edges: .top)
             }
             .background(SettingsVisualEffect(material: .contentBackground).ignoresSafeArea())
         }
@@ -95,10 +84,7 @@ struct SettingsRootView: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: SettingsMetrics.xs / 2) {
-                    header("System")
-                    rows(SettingsTab.systemTabs)
                     header("Device")
-                        .padding(.top, SettingsMetrics.sm)
                     rows(SettingsTab.deviceTabs)
                 }
             }
@@ -179,8 +165,6 @@ private struct SettingsSidebarRow: View {
 
 // MARK: - Setup guide
 
-/// A Liquid Glass pill in the window's top-right corner, shown on every pane while the helper
-/// or the audio driver needs the user. It names the fix and opens the step-by-step guide.
 private struct SetupIssuePill: View {
     let diagnostics: SettingsDiagnostics
     let actions: SettingsActions
@@ -284,7 +268,7 @@ enum SetupGuide {
     static func explanation(_ issue: Issue) -> String {
         switch issue {
         case .helperNotSetUp:
-            return "The helper captures the remote's microphone over Bluetooth. Approve it once and the voice bridge starts without asking for your password."
+            return "When a Siri Remote connects, the helper uses Apple PacketLogger to read system-wide Bluetooth traffic in memory. Hold Siri to send audio."
         case .helperAwaitingApproval:
             return "The helper is registered, but macOS is still waiting for you to allow it."
         case .audioDriverMissing:
@@ -298,11 +282,11 @@ enum SetupGuide {
             return ["Make sure VibeBridge is running from the Applications folder.",
                     "Click Set Up Helper.",
                     "In Login Items & Extensions, turn on VibeBridge under Allow in the Background.",
-                    "Come back to Settings. This alert clears by itself."]
+                    "Return to Diagnostics to check the helper."]
         case .helperAwaitingApproval:
             return ["Click Open Login Items.",
                     "Under Allow in the Background, turn on VibeBridge.",
-                    "Enter your password if macOS asks, then come back to Settings."]
+                    "Enter your password if macOS asks, then return to Diagnostics."]
         case .audioDriverMissing:
             return ["Click Install Driver and finish the macOS installer.",
                     "If VibeBridge doesn’t appear after installation, restart your Mac.",
@@ -475,8 +459,17 @@ private struct RemotePane: View {
                 .id(generation)
             VoiceReleaseBufferSection(device: generation == .glassTouchSurface ? .siriGlass : .siriAluminum)
                 .id(generation)
-            TextCursorGuide(generation: generation)
-            DevicePane(model: model, setIdleTimeout: { timeout in setIdleTimeout(timeout) }, actions: actions)
+            Section("Text Cursor") {
+                CursorDemo(generation: generation)
+                    .frame(height: 96)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, SettingsMetrics.md)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(generation == .glassTouchSurface
+                        ? "Slide on the touch surface to move the cursor. Click to confirm or press Siri to cancel."
+                        : "Slide on the clickpad to move the cursor. Click the center to confirm or press Siri to cancel.")
+            }
+            DevicePane(model: model, setIdleTimeout: { timeout in setIdleTimeout(timeout) })
         }
         .onAppear { advanced = AdvancedMenuMapping.load() }
     }
@@ -494,27 +487,15 @@ enum ControlsMode: String, CaseIterable {
     var title: String { self == .normal ? "Normal" : "Advanced" }
 }
 
-/// Device: the physical remote itself rather than what its buttons do — one untitled group for the
-/// link, battery, microphone bridge and any setup step still open, Auto Disconnect below it, then
-/// Diagnostics.
 private struct DevicePane: View {
     @ObservedObject var model: RemoteSettingsModel
     let setIdleTimeout: @MainActor @Sendable (RemoteIdleTimeout) -> Void
-    let actions: SettingsActions
 
     var body: some View {
         Group {
             // Status first, then Auto Disconnect in its own group; neither has a header
             // (user's layout, 2026-11-12).
             Section { status }
-            Section {
-                SettingsRow(title: "Virtual Microphone", value: model.diagnostics.report?.outputDevice ?? "Missing")
-                SettingsRow(title: "Siri Remote", subtitle: model.diagnostics.attention) {
-                    BridgeButton(diagnostics: model.diagnostics, actions: actions)
-                }
-            } footer: {
-                Text("While enabled, Apple PacketLogger reads system-wide Bluetooth traffic for buttons, touch and microphone audio. Hold Siri to stream to your voice app.")
-            }
             Section {
                 SettingsRow(title: "Auto Disconnect") {
                     Picker("", selection: Binding(get: { model.snapshot.idleTimeout }, set: setIdleTimeout)) {
@@ -524,23 +505,12 @@ private struct DevicePane: View {
                     .fixedSize()
                     .accessibilityIdentifier("settings.idleTimeout")
                 }
-            } footer: {
-                Text("Closes the remote's Bluetooth link after it sits unused this long, to save its battery. Press any button to wake it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    /// Connection, battery and the voice bridge always show. Helper and Audio Driver appear
-    /// only while they need the user; when both are fine there is nothing to act on, and the
-    /// Fix pill at the top of the window offers the step-by-step guide for either.
     @ViewBuilder private var status: some View {
         let snapshot = model.snapshot
-        // Label on the left, state on the right (user's layout, 2026-11-11): the remote's own name
-        // with its connection light, the battery as plain text, the daemon's state; Stop Bridge
-        // is pinned to the pane's corner.
         SettingsRow(title: "Bluetooth") {
             HStack(spacing: SettingsMetrics.sm) {
                 Text(snapshot.connected ? (snapshot.remoteName ?? snapshot.generation.displayName) : "Disconnected")
@@ -571,20 +541,6 @@ private struct DevicePane: View {
     private func batteryText(_ snapshot: RemoteSettingsSnapshot) -> String {
         guard let percent = snapshot.batteryPercent, (0...100).contains(percent) else { return "Unknown" }
         return "\(percent)%"
-    }
-}
-
-/// A setup click only performs the displayed step. Capture requires a separate Start.
-private struct BridgeButton: View {
-    let diagnostics: SettingsDiagnostics
-    let actions: SettingsActions
-
-    var body: some View {
-        if let issue = diagnostics.nextSetupIssue, let title = SetupGuide.guideActionTitle(issue) {
-            Button(title) { SetupGuide.perform(issue, actions: actions) }
-        } else {
-            Button(diagnostics.bridgeRunning ? "Stop" : "Start…", action: actions.toggleBridge)
-        }
     }
 }
 
@@ -972,298 +928,9 @@ private final class ProfileMenuTarget: NSObject {
     }
 }
 
-// MARK: - Computer Use
-
-/// Computer Use's choices, read from and written to the same defaults and Keychain
-/// item as the Computer Use callout, which reloads them each time it opens.
-@MainActor
-private final class AgentSettingsStore: ObservableObject {
-    @Published var settings = AgentSettings.load() { didSet { if settings != oldValue { settings.save() } } }
-    @Published private(set) var hasOpenRouterKey = AgentKeychain.openRouterKey() != nil
-
-    func saveOpenRouterKey(_ key: String) -> Bool {
-        guard AgentKeychain.setOpenRouterKey(key) else { return false }
-        hasOpenRouterKey = AgentKeychain.openRouterKey() != nil
-        return true
-    }
-}
-
-/// System Settings shows a gesture as the abstract input on the left and what it produces
-/// on the right; Computer Use is harder to picture than a button, so it gets the same
-/// treatment. The remote is the technical drawing the first-run guide uses, which keeps this
-/// pane and the Controls pane's text-cursor guide in one visual family.
-struct AgentDemo: View {
-    let generation: RemoteGeneration
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let instruction = "Open the deploy log"
-
-    var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
-            // Reduce Motion freezes the loop where the story is already told: typed out,
-            // acted on, result showing.
-            let progress = reduceMotion ? 0.75 : Self.progress(at: timeline.date)
-            HStack(spacing: SettingsMetrics.md) {
-                RemoteBlueprint(generation: generation, highlight: .computerUse,
-                                symbol: "cursorarrow.motionlines")
-                    .frame(width: 116)
-                Canvas { context, size in Self.drawScreen(in: context, size: size, progress: progress) }
-                    .frame(width: 196)
-            }
-            .frame(maxWidth: .infinity)
-            .background { Canvas { context, size in BlueprintGrid.draw(in: context, size: size) } }
-        }
-    }
-
-    /// One pass of the loop: press, type, the agent acts, the result rests long enough
-    /// to read, then it starts over.
-    nonisolated static func progress(at date: Date) -> Double {
-        let period = 5.6
-        return date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
-    }
-
-    /// Phase ramps, each 0...1 across its own slice of the loop.
-    nonisolated static func phase(_ progress: Double, from: Double, to: Double) -> Double {
-        min(max((progress - from) / (to - from), 0), 1)
-    }
-
-    private static func drawScreen(in context: GraphicsContext, size: CGSize, progress: Double) {
-        let ink = Color.primary.opacity(0.45)
-        let faint = Color.primary.opacity(0.18)
-        let accent = Color.accentColor
-        let typed = phase(progress, from: 0.12, to: 0.40)
-        let travel = phase(progress, from: 0.44, to: 0.62)
-        let acted = phase(progress, from: 0.62, to: 0.68)
-
-        // The Mac, drawn as a plain screen outline so nothing competes with the action.
-        let screen = CGRect(x: 0.5, y: 6.5, width: size.width - 1, height: size.height - 13)
-        context.stroke(Path(roundedRect: screen, cornerRadius: 6), with: .color(ink), lineWidth: 0.9)
-        var menuBar = Path()
-        menuBar.move(to: CGPoint(x: screen.minX, y: screen.minY + 9))
-        menuBar.addLine(to: CGPoint(x: screen.maxX, y: screen.minY + 9))
-        context.stroke(menuBar, with: .color(faint), lineWidth: 0.7)
-        for index in 0..<3 {
-            let dot = CGRect(x: screen.minX + 6 + CGFloat(index) * 5, y: screen.minY + 3, width: 2.4, height: 2.4)
-            context.fill(Path(ellipseIn: dot), with: .color(faint))
-        }
-
-        // The front window the agent works in.
-        let window = CGRect(x: screen.minX + 12, y: screen.minY + 17, width: screen.width - 24, height: 40)
-        context.stroke(Path(roundedRect: window, cornerRadius: 4), with: .color(ink), lineWidth: 0.8)
-        var divider = Path()
-        divider.move(to: CGPoint(x: window.minX, y: window.minY + 9))
-        divider.addLine(to: CGPoint(x: window.maxX, y: window.minY + 9))
-        context.stroke(divider, with: .color(faint), lineWidth: 0.7)
-        for (index, width) in [0.62, 0.44].enumerated() {
-            var line = Path()
-            let y = window.minY + 17 + CGFloat(index) * 6
-            line.move(to: CGPoint(x: window.minX + 7, y: y))
-            line.addLine(to: CGPoint(x: window.minX + 7 + window.width * width, y: y))
-            context.stroke(line, with: .color(faint), lineWidth: 1.4)
-        }
-
-        // What the instruction asks for: a control that the agent presses.
-        let target = CGRect(x: window.maxX - 44, y: window.maxY - 13, width: 34, height: 9)
-        let targetShape = Path(roundedRect: target, cornerRadius: 2.5)
-        if acted > 0 {
-            context.fill(targetShape, with: .color(accent.opacity(0.18 + 0.82 * acted)))
-        }
-        context.stroke(targetShape, with: .color(acted > 0 ? accent : ink), lineWidth: 0.8)
-
-        // The agent panel, with the instruction typing into it.
-        let panel = CGRect(x: screen.minX + 12, y: screen.maxY - 20, width: screen.width - 24, height: 15)
-        let panelShape = Path(roundedRect: panel, cornerRadius: 4)
-        context.fill(panelShape, with: .color(accent.opacity(0.10)))
-        context.stroke(panelShape, with: .color(accent.opacity(0.75)), lineWidth: 0.9)
-        let font = NSFont.monospacedSystemFont(ofSize: 7, weight: .regular)
-        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
-        let shown = Int((typed * Double(instruction.count)).rounded())
-        let text = String(instruction.prefix(shown))
-        let textOrigin = CGPoint(x: panel.minX + 6, y: panel.midY)
-        if !text.isEmpty {
-            context.draw(Text(text).font(Font(font)).foregroundStyle(.primary),
-                         at: textOrigin, anchor: .leading)
-        }
-        if typed < 1 {
-            let caret = CGRect(x: textOrigin.x + CGFloat(shown) * advance, y: panel.midY - 4, width: 1.2, height: 8)
-            context.fill(Path(caret), with: .color(accent))
-        }
-
-        // The pointer only exists while it is doing something: it leaves the panel, lands
-        // on the control, and disappears with the result. It starts from the panel's trailing
-        // end so it never crosses the instruction it is carrying out.
-        guard travel > 0, progress < 0.86 else { return }
-        let start = CGPoint(x: panel.maxX - 12, y: panel.minY - 2)
-        let end = CGPoint(x: target.midX - 3, y: target.midY)
-        let eased = 0.5 - cos(travel * .pi) / 2
-        let tip = CGPoint(x: start.x + (end.x - start.x) * eased, y: start.y + (end.y - start.y) * eased)
-        var arrow = Path()
-        arrow.move(to: tip)
-        arrow.addLine(to: CGPoint(x: tip.x + 1.2, y: tip.y + 8.4))
-        arrow.addLine(to: CGPoint(x: tip.x + 3.4, y: tip.y + 5.6))
-        arrow.addLine(to: CGPoint(x: tip.x + 6.4, y: tip.y + 5.4))
-        arrow.closeSubpath()
-        context.fill(arrow, with: .color(Color(nsColor: .windowBackgroundColor)))
-        context.stroke(arrow, with: .color(.primary), lineWidth: 0.9)
-    }
-}
-
-private struct AgentPane: View {
-    let generation: RemoteGeneration
-    let openPanel: () -> Void
-    @StateObject private var store = AgentSettingsStore()
-    @State private var key = ""
-    @State private var saveFailed = false
-
-    var body: some View {
-        SettingsPane(title: "Computer Use") {
-            Section {
-                AgentDemo(generation: generation)
-                    .frame(height: 104)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, SettingsMetrics.md)
-                    .accessibilityHidden(true)
-            } footer: {
-                Text("Open Computer Use from the menu bar, then type what you want done. A remote button set to Computer Use opens the same bar. The Dock icon turns green while a task is running.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Section {
-                SettingsRow(title: "API Key") {
-                    SecureField(store.hasOpenRouterKey ? "Saved in Keychain" : "OpenRouter key", text: $key)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Save") {
-                        saveFailed = !store.saveOpenRouterKey(key)
-                        if !saveFailed { key = "" }
-                    }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if store.hasOpenRouterKey {
-                        Button("Remove") { saveFailed = !store.saveOpenRouterKey(""); key = "" }
-                    }
-                }
-                if saveFailed { Text("Could not update Keychain.").foregroundStyle(.red) }
-                SettingsRow(title: "Automation Model") { modelControl }
-                SettingsRow(title: "Decision Model", subtitle: "Jev chooses between matching targets.") {
-                    TextField("", text: $store.settings.decisionModel,
-                              prompt: Text(AgentSettings.defaultDecisionModel))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 240)
-                        .accessibilityIdentifier("settings.agent.decisionModel")
-                }
-            } header: {
-                Text("OpenRouter")
-            } footer: {
-                VStack(alignment: .leading, spacing: SettingsMetrics.sm) {
-                    Text("Direct commands run locally. With a key saved, planning can send your command, app contents and tool results to OpenRouter.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    SettingsListActions {
-                        Button("Open Computer Use", action: openPanel)
-                    }
-                }
-            }
-        }
-    }
-
-    private var modelControl: some View {
-        HStack(spacing: SettingsMetrics.xs) {
-            TextField("", text: $store.settings.openRouterModel, prompt: Text(AgentSettings.defaultOpenRouterModel))
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 220)
-                .accessibilityIdentifier("settings.agent.model")
-            Menu {
-                ForEach(AgentModelCatalog.openRouterSuggestions, id: \.self) { model in
-                    Button(model) { store.settings.openRouterModel = model }
-                }
-            } label: {
-                Image(systemName: "chevron.down")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("Suggested automation models")
-        }
-    }
-
-
-}
-
-// MARK: - Text cursor
-
-/// Settings doubles as the manual, so the one gesture that is not a button gets a pane of
-/// its own. The looping demo is the same one the first-run guide draws; it is the whole
-/// point of the pane, and it pauses itself under Reduce Motion.
-/// The text-cursor gesture, as sections of the Controls pane: the animated demo, then
-/// start/move/confirm/cancel steps that name the family's own parts.
-private struct TextCursorGuide: View {
-    let generation: RemoteGeneration
-
-    /// The 1st-gen remote has no Power key, and its flat glass is a touch surface rather
-    /// than a clickpad, so every instruction below names the part the user is holding.
-    private var glass: Bool { generation == .glassTouchSurface }
-    private var surface: String { glass ? "touch surface" : "clickpad" }
-
-    var body: some View {
-        Group {
-            Section {
-                CursorDemo(generation: generation)
-                    .frame(height: 96)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, SettingsMetrics.md)
-                    .accessibilityHidden(true)
-            } header: {
-                Text("Text Cursor")
-            }
-            Section {
-                step("hand.point.up.left", "Start",
-                     "Rest a finger on the \(surface) and slide. A marker appears at the text cursor straight away, and takes over once you have moved far enough for it to be deliberate.")
-                step("arrow.left.and.right", "Move",
-                     "Slide sideways to move along the line, up or down to change line. Lift and start again as often as you like — the marker stays where you left it.")
-                step("checkmark.circle", "Confirm",
-                     glass ? "Click the touch surface, or stop moving for three seconds."
-                           : "Click the center of the clickpad, or stop moving for three seconds.")
-                step("xmark.circle", "Cancel",
-                     glass ? "Press Siri, or Return on the keyboard. Nothing is changed."
-                           : "Press Siri or Power, or Return on the keyboard. Nothing is changed.")
-            } header: {
-                Text("How to Use")
-            } footer: {
-                Text("The marker only appears where the text cursor's position can be read through accessibility, which rules out some apps. Nothing is ever typed, deleted or copied: only the insertion point moves.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func step(_ symbol: String, _ title: String, _ detail: String) -> some View {
-        HStack(alignment: .top, spacing: SettingsMetrics.lg) {
-            RoundedRectangle(cornerRadius: SettingsMetrics.tileRadius, style: .continuous)
-                .fill(SettingsMetrics.controlSurface)
-                .overlay {
-                    Image(systemName: symbol)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(width: SettingsMetrics.rowIcon, height: SettingsMetrics.rowIcon)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: SettingsMetrics.xs / 2) {
-                Text(title)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
 // MARK: - About
 
 private struct AboutPane: View {
-    @ObservedObject var model: RemoteSettingsModel
     let actions: SettingsActions
 
     private static let repository = URL(string: "https://github.com/mmmmmmarcus/VibeBridge")!
@@ -1291,24 +958,11 @@ private struct AboutPane: View {
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("settings.version")
                     }
-                    Text("Use your remote and microphone with Mac apps.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, SettingsMetrics.md)
             }
             AboutPermissions(actions: actions)
-            Section("Siri Remote Microphone") {
-                Text("Start only when needed. Apple PacketLogger reads system-wide Bluetooth traffic while enabled. VibeBridge processes it in memory.")
-                SettingsRow(title: "Microphone Bridge", subtitle: model.diagnostics.attention) {
-                    Text(model.diagnostics.bridgeRunning ? "Running" : "Stopped")
-                        .foregroundStyle(model.diagnostics.bridgeRunning ? Color.green : Color.orange)
-                    BridgeButton(diagnostics: model.diagnostics, actions: actions)
-                }
-                SettingsRow(title: "Virtual Microphone", value: model.diagnostics.report?.outputDevice ?? "Unavailable")
-                SettingsRow(title: "Helper", value: model.diagnostics.helper)
-            }
             Section {
                 SettingsRow(title: "Getting Started") {
                     Button("Open Guide…", action: actions.showOnboarding)
@@ -1349,9 +1003,9 @@ private struct AboutPermissions: View {
         }
     }
 
-    private func row(_ title: String, detail: String, status: String, granted: Bool,
+    private func row(_ title: String, status: String, granted: Bool,
                      pane: String, request: @escaping () -> Void) -> some View {
-        SettingsRow(title: title, subtitle: detail) {
+        SettingsRow(title: title) {
             Text(status).foregroundStyle(granted ? Color.green : Color.orange)
             Button(granted ? "Settings…" : "Review…") {
                 if granted { settings(pane) } else { request() }
@@ -1362,13 +1016,11 @@ private struct AboutPermissions: View {
 
     var body: some View {
         Section("Permissions") {
-            row("Input Monitoring", detail: "Receive Siri Remote button events.",
-                status: input ? "Granted" : "Not Granted", granted: input, pane: "ListenEvent",
+            row("Input Monitoring", status: input ? "Granted" : "Not Granted", granted: input, pane: "ListenEvent",
                 request: actions.requestInputAccess)
-            row("Accessibility", detail: "Send shortcuts and move the text cursor.",
-                status: accessibility ? "Granted" : "Not Granted", granted: accessibility,
+            row("Accessibility", status: accessibility ? "Granted" : "Not Granted", granted: accessibility,
                 pane: "Accessibility", request: actions.requestControlAccess)
-            row("Bluetooth", detail: "Connect to remote microphones and read device status.",
+            row("Bluetooth",
                 status: bluetooth == .allowed ? "Granted" : bluetooth == .restricted ? "Restricted" : bluetooth == .notDetermined ? "Not Requested" : "Denied",
                 granted: bluetooth == .allowed, pane: "Bluetooth", request: actions.requestBluetoothAccess)
         }
@@ -1383,11 +1035,14 @@ struct HardwareDiagnosticsView: View {
     let actions: SettingsActions
     var body: some View {
         Form {
+            if !model.diagnostics.setupIssues.isEmpty {
+                SetupIssuePill(diagnostics: model.diagnostics, actions: actions)
+            }
             Section("Siri Remote") {
                 let diagnostics = model.diagnostics
-                SettingsRow(title: "VibeBridge Daemon", subtitle: diagnostics.attention) {
-                    Text(diagnostics.bridgeRunning ? "Running" : "Stopped")
-                        .foregroundStyle(diagnostics.bridgeRunning ? Color.secondary : Color.orange)
+                SettingsRow(title: "Microphone Bridge", subtitle: diagnostics.attention) {
+                    Text(diagnostics.bridgeRunning ? "Running" : "Idle")
+                        .foregroundStyle(diagnostics.bridgeRunning ? Color.green : Color.secondary)
                 }
                 ForEach(diagnostics.setupIssues) { issue in
                     SettingsRow(title: issue.isHelper ? "Helper" : "Audio Driver",
@@ -1400,10 +1055,6 @@ struct HardwareDiagnosticsView: View {
                             }
                         }
                     }
-                }
-                if diagnostics.nextSetupIssue == nil {
-                    Button(diagnostics.bridgeRunning ? "Stop Bridge" : "Start Bridge", action: actions.toggleBridge)
-                        .accessibilityIdentifier("diagnostics.toggleBridge")
                 }
             }
             Section {
@@ -1468,10 +1119,6 @@ struct VoiceReleaseBufferSection: View {
                 }
                 .disabled(!enabled)
             }
-        } footer: {
-            Text(device == .soundcore
-                 ? "Keeps the microphone recording after you release the talk button."
-                 : "Retains trailing audio after you release Siri, up to the selected time. Siri Remote firmware controls how long its microphone continues sending audio.")
         }
         .onAppear { duration = VoiceReleaseBuffer(duration: duration).duration }
         .onChange(of: enabled) { _, _ in UserDefaults.standard.synchronize() }
@@ -1479,7 +1126,7 @@ struct VoiceReleaseBufferSection: View {
     }
 }
 
-/// Each device keeps its own gain; changes take effect on the next recording.
+/// Soundcore applies gain live. Siri latches its gain at the start of each hold.
 struct VoiceInputGainSection: View {
     let device: VoiceInputDevice
     @AppStorage private var decibels: Double
@@ -1503,9 +1150,10 @@ struct VoiceInputGainSection: View {
                         .frame(width: 56, alignment: .trailing)
                 }
             }
-        } footer: {
-            Text("Amplifies audio sent to the virtual microphone. Applies to the next recording.")
         }
         .onAppear { decibels = VoiceInputGain(decibels: decibels).decibels }
+        .onChange(of: decibels) { _, value in
+            if device == .soundcore { SoundcoreManager.shared.updateGain(VoiceInputGain(decibels: value)) }
+        }
     }
 }

@@ -3,6 +3,17 @@ import AppKit
 import SwiftUI
 import RemoteAudioProtocol
 
+/// Soundcore and Siri each supply a queue to the same Core Audio device.
+/// Only a verified connection can start streaming. Respect a pause on the device.
+enum SoundcoreRouting {
+    enum Action: Equatable { case idle, stop, route(AudioRoute) }
+
+    static func action(ready: Bool, paused: Bool, preferred: AudioRoute?, active: AudioRoute?) -> Action {
+        guard ready, !paused, let preferred else { return active == nil ? .idle : .stop }
+        return preferred == active ? .idle : .route(preferred)
+    }
+}
+
 /// One connection owner for Soundcore Work. CoreBluetooth and all transport state live
 /// on the main actor; view construction never requests Bluetooth or starts a microphone.
 @MainActor
@@ -22,11 +33,11 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
     @Published private(set) var connecting = false
     @Published private(set) var ready = false
     @Published private(set) var info: SoundcoreProtocol.DeviceInfo?
-    @Published private var systemInput: VirtualMicrophone?
-    var bridging: Bool { systemInput != nil }
-    @Published private(set) var level: Float = 0
+    private var systemInput: VirtualMicrophone?
+    private var pausedByDevice = false
     @Published private(set) var frameCount = 0
-    @Published private(set) var error: String?
+    @Published private(set) var connectionError: String?
+    @Published private(set) var audioError: String?
     private static let rememberedDeviceKey = "soundcoreVerifiedDevice"
     private var reconnect = SoundcoreReconnectPolicy(identity: UserDefaults.standard.data(forKey: SoundcoreManager.rememberedDeviceKey)
         .flatMap { try? JSONDecoder().decode(SoundcoreReconnectPolicy.Identity.self, from: $0) })
@@ -45,9 +56,6 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
     private var writing = false
     private var pendingScan = false
     private var connectionGeneration = UUID()
-    private var releaseTask: Task<Void, Never>?
-    private var releaseCountdown = VoiceReleaseCountdown()
-    private var releaseBuffer = VoiceReleaseBuffer()
     private var capture: SoundcoreAudioSource?
     private var audioID: UInt32?
     private var headReady = false
@@ -109,7 +117,8 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
     private func requestScan(automatically: Bool) {
         guard !connecting, !ready, !shuttingDown else { return }
         automaticScan = automatically
-        error = nil
+        connectionError = nil
+        audioError = nil
         pendingScan = true
         if central == nil {
             status = "Checking Bluetooth…"
@@ -159,7 +168,8 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         reconnectTask?.cancel()
         stopScan()
         connectionDevice = device
-        error = nil
+        connectionError = nil
+        audioError = nil
         info = nil
         connecting = true
         status = "Connecting…"
@@ -216,12 +226,12 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         connectionStart = nil
         connectionTimeout?.cancel()
         connectionGeneration = UUID()
-        cancelReleaseBuffer()
         audioTimeout?.cancel()
         systemInput?.stop()
         systemInput = nil
         capture = nil
-        level = 0
+        pausedByDevice = false
+        frameCount = 0
         audioID = nil
         headReady = false
         peripheral?.delegate = nil
@@ -246,7 +256,7 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         if let peripheral { central?.cancelPeripheralConnection(peripheral) }
         resetConnection()
         devices = []
-        error = message
+        connectionError = message
         status = "Connection failed"
         scheduleReconnect(after: reconnect.retryDelay())
     }
@@ -383,6 +393,7 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
             guard packet.succeeded, let parsed = SoundcoreProtocol.DeviceInfo(p) else { throw SoundcoreProtocol.Failure.invalidHead }
             info = parsed
             if parsed.recording == true {
+                pausedByDevice = false
                 devicePaused = false
                 preparedCapture.invalidate()
             } else if parsed.recording == false, capture == nil {
@@ -405,6 +416,11 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         case (0x18, 0x82):
             preparedCapture.invalidate()
             devicePaused = packet.succeeded && (p.first == 0 || p.first == 2)
+            if capture == nil, pausedByDevice, packet.succeeded, p.first == 1 {
+                pausedByDevice = false
+                synchronizeRoute()
+                return
+            }
             if capture == nil { prepareIdleCapture() }
             if recoveringAudio, p.first == 0 || p.first == 2 {
                 completeAudioRecovery()
@@ -412,7 +428,10 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
             }
             guard capture != nil, let state = p.first else { return }
             if state == 1, audioID == nil { send(0x1B, 0x0E, [0, 0]) }
-            else if state == 0 || state == 2 { clearAudio() }
+            else if state == 0 || state == 2 {
+                pausedByDevice = true
+                clearAudio()
+            }
             else if state == 255 { throw SoundcoreProtocol.Failure.invalidHead }
         case (0x1B, 0x0E), (0x1A, 0x0E):
             if var idle = idleBaseline {
@@ -421,7 +440,7 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
                     if preparingAudio { send(0x1B, 0x0E, [0, 0]) }
                     return
                 }
-                // A press may arrive while idle preparation is still in flight.
+                // A route may become available during idle preparation.
                 // Consume that reply before issuing another indistinguishable query.
                 if idleBaselineRevision != preparedCapture.revision {
                     idleBaseline = nil
@@ -472,7 +491,7 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
             if audioID == expectedID, capture != nil { headReady = true }
         case (0x1A, 8), (0x1A, 0x12), (0x1B, 8), (0x1B, 0x12):
             if capture == nil || preparingAudio {
-                // Even a late tail packet makes an idle snapshot suspect. A hold
+                // Even a late tail packet makes an idle snapshot suspect. A stream
                 // waiting for metadata must not adopt a reply from before that tail.
                 preparedCapture.invalidate()
                 if capture == nil { return }
@@ -481,14 +500,15 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
             for slice in try SoundcoreProtocol.Slice.parse(p) {
                 guard try liveWindow.accepts(slice.sequence) else { continue }
                 lastAudio = Date()
-                level = try capture.append(crypto.decrypt(slice))
-                frameCount += 1
+                _ = try capture.append(crypto.decrypt(slice))
+                // Publish diagnostic duration at most once a second after startup.
+                if capture.frames == 1 || capture.frames.isMultiple(of: 50) { frameCount = capture.frames }
                 if systemInput?.failed == true {
                     stopStream()
                     reportSystemInputFailure()
                     return
                 }
-                if frameCount == 1 { status = "Streaming" }
+                if capture.frames == 1 { status = "Streaming" }
             }
         case (0x1A, 0x0A), (0x1B, 0x0A):
             preparedCapture.invalidate()
@@ -511,69 +531,55 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         connecting = false
         connectionTimeout?.cancel()
         if capture == nil { status = "Connected" }
+        synchronizeRoute()
         prepareIdleCapture()
     }
 
-    var microphoneActive: Bool { capture != nil }
-
-    func setSystemInput(_ enabled: Bool) {
-        guard enabled else { stopStream(); return }
-        guard let route = AudioRoute.current() else { reportSystemInputFailure(); return }
-        startStream(to: route)
+    func updateGain(_ gain: VoiceInputGain) {
+        capture?.updateGain(gain)
     }
 
-    func testMicrophone() {
-        guard !SiriBridge.shared.armed, ready, !microphoneActive else { return }
-        do {
-            _ = try makeCapture { _ in }
-            let token = session
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(8))
-                guard let self, self.session == token else { return }
-                self.stopStream()
+    func synchronizeRoute() {
+        let available = ready && !recoveringAudio && !shuttingDown
+        let preferred = available ? AudioRoute.current() : nil
+        switch SoundcoreRouting.action(ready: available, paused: pausedByDevice,
+                                       preferred: preferred, active: systemInput?.device) {
+        case .idle: return
+        case .stop: stopStream()
+        case .route(let device):
+            do {
+                let output = try VirtualMicrophone(device: device)
+                systemInput?.stop()
+                systemInput = output
+                if capture == nil { try startStream() }
+            } catch {
+                if capture == nil {
+                    systemInput?.stop()
+                    systemInput = nil
+                } else {
+                    stopStream()
+                }
+                reportSystemInputFailure()
             }
-        } catch { self.error = "Unable to test Soundcore Work." }
-    }
-
-    func startStream(to device: AudioRoute) {
-        guard !SiriBridge.shared.armed else {
-            error = "Stop the Siri Remote microphone first."
-            return
-        }
-        guard ready, capture == nil else { return }
-        do {
-            let output = try VirtualMicrophone(device: device)
-            systemInput = output
-            _ = try makeCapture { [weak output] samples in
-                // The BLE delegate decodes and delivers synchronously on main.
-                MainActor.assumeIsolated { output?.append(samples) }
-            }
-        } catch {
-            systemInput?.stop()
-            systemInput = nil
-            reportSystemInputFailure()
         }
     }
 
     private func reportSystemInputFailure() {
-        error = "Check your virtual audio device and try again."
+        audioError = "Virtual microphone unavailable. VibeBridge will retry automatically."
     }
 
-    private func makeCapture(onSamples: @escaping @Sendable ([Float]) -> Void) throws -> SoundcoreAudioSource {
-        guard ready, capture == nil else {
-            throw NSError(domain: "Soundcore", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "Connect Soundcore Work in Settings before using it as your microphone."])
+    private func startStream() throws {
+        let source = try SoundcoreAudioSource(gain: VoiceInputGain.load(.soundcore)) { [weak self] samples in
+            // BLE delivery is synchronous on main. A route change replaces only the queue.
+            MainActor.assumeIsolated { self?.systemInput?.append(samples) }
         }
-        let source = try SoundcoreAudioSource(gain: VoiceInputGain.load(.soundcore), onSamples: onSamples)
         capture = source
-        releaseBuffer = VoiceReleaseBuffer.load(.soundcore)
-        error = nil
+        audioError = nil
         session = UUID()
         audioID = nil
         liveWindow = SoundcoreProtocol.LiveWindow(discardBefore: 0)
         headReady = false
         frameCount = 0
-        level = 0
         status = "Starting microphone…"
         lastAudio = Date()
         preparingAudio = true
@@ -596,7 +602,6 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
                 }
             }
         }
-        return source
     }
 
     /// Prepare metadata while the microphone is confirmed off, never by starting capture.
@@ -634,48 +639,18 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         transport.request(id)
         // A new transfer starts at the beginning of the CURRENT recording.
         // Buffered mode delivers packets captured before the request, then keeps
-        // streaming while the mic is on. The pre-hold boundary rejects older
+        // streaming while the mic is on. The live window rejects older
         // speech; no archive selection or fallback to another recording is used.
         send(0x1A, 7, SoundcoreProtocol.littleEndian(0) + SoundcoreProtocol.littleEndian(id) + [0])
     }
 
-    /// Only a normal hold release gets extra recording time. Device stop, cancel,
-    /// disconnect and safety timeouts still stop immediately.
-    func releaseHold() {
-        guard capture != nil else { return }
-        let delay = releaseBuffer.effectiveDuration
-        guard delay > 0 else { stopStream(); return }
-        guard let timer = releaseCountdown.begin(now: ProcessInfo.processInfo.systemUptime, duration: delay) else { return }
-        let session = session
-        status = "Recording release buffer…"
-        releaseTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self, self.session == session, self.capture != nil,
-                  self.releaseCountdown.consume(timer, now: ProcessInfo.processInfo.systemUptime) else { return }
-            self.stopStream()
-        }
-    }
-
-    /// A re-press continues the same sentence and preserves all already-captured audio.
-    func resumeHold() -> Bool {
-        guard capture != nil, releaseCountdown.token != nil else { return false }
-        cancelReleaseBuffer()
-        status = frameCount > 0 ? "Listening" : "Starting microphone…"
-        return true
-    }
-    private func cancelReleaseBuffer() {
-        releaseTask?.cancel(); releaseTask = nil
-        releaseCountdown.cancel()
-    }
-
-    func stopStream() {
+    private func stopStream() {
         guard capture != nil else { return }
         if !preparingAudio { send(0x18, 0x82, [2]) }
         clearAudio()
     }
 
     private func clearAudio() {
-        cancelReleaseBuffer()
         preparingAudio = false
         audioTimeout?.cancel()
         systemInput?.stop()
@@ -683,7 +658,6 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         capture = nil
         audioID = nil
         headReady = false
-        level = 0
         session = UUID()
         status = ready ? "Connected" : "Not connected"
         prepareIdleCapture()
@@ -696,13 +670,12 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
     private func recoverAudio(_ message: String) {
         guard !recoveringAudio, !shuttingDown else { return }
         recoveringAudio = true
-        // Make the unhealthy connection unavailable before cancelling this hold.
-        // Recovery never reopens capture or replays speech from the failed hold.
+        // A verified reconnect starts a fresh live window, excluding earlier audio.
         ready = false
         let pauseNeeded = preparingAudio
         stopStream()
         if pauseNeeded { send(0x18, 0x82, [2]) }
-        error = message
+        audioError = message
         connecting = true
         status = "Recovering microphone…"
         let generation = connectionGeneration

@@ -32,18 +32,24 @@ import IOBluetooth
 @MainActor
 final class RemoteConnectionRecoveryProbe {
     private let queue = DispatchQueue(label: "com.vibebridge.connection-recovery", qos: .utility)
-    private let read: @Sendable () -> Set<String>
+    private let read: @Sendable () -> [PairedBluetoothDevice]
     private var inFlight = false
+    private var pendingRefresh: (@MainActor @Sendable () -> Void)?
     private var revision: UInt64 = 0
 
-    init(read: @escaping @Sendable () -> Set<String> = { RemoteConnectionRecoveryProbe.readConnectedAddresses() }) {
+    init(read: @escaping @Sendable () -> [PairedBluetoothDevice] = { RemoteConnectionRecoveryProbe.readPairedDevices() }) {
         self.read = read
     }
 
     func refresh(authorization: BluetoothAccessState,
-                 receive: @escaping @MainActor @Sendable (Set<String>) -> Void) {
+                 receive: @escaping @MainActor @Sendable ([PairedBluetoothDevice]) -> Void) {
         guard authorization == .allowed else { invalidate(); return }
-        guard !inFlight else { return }
+        guard !inFlight else {
+            // A new connection can arrive during a read. Coalesce the new
+            // topology into one follow-up query without blocking the HID owner.
+            pendingRefresh = { [weak self] in self?.refresh(authorization: authorization, receive: receive) }
+            return
+        }
         inFlight = true
         let revision = revision
         let read = read
@@ -52,21 +58,25 @@ final class RemoteConnectionRecoveryProbe {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.inFlight = false
-                guard self.revision == revision else { return }
-                receive(connected)
+                let pending = self.pendingRefresh
+                self.pendingRefresh = nil
+                if self.revision == revision { receive(connected) }
+                else { pending?() }
             }
         }
     }
 
     /// A query cannot be cancelled inside IOBluetooth. Leave it in flight until it
     /// returns, but reject its result after shutdown or a newer topology/idle edge.
-    func invalidate() { revision &+= 1 }
+    func invalidate() { revision &+= 1; pendingRefresh = nil }
 
-    private nonisolated static func readConnectedAddresses() -> Set<String> {
-        // Authorization may have changed while the work was waiting on its queue.
+    private nonisolated static func readPairedDevices() -> [PairedBluetoothDevice] {
         guard CBManager.authorization == .allowedAlways else { return [] }
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
-        return Set(paired.compactMap { $0.isConnected() ? $0.addressString : nil })
+        return paired.compactMap { device in
+            guard let address = device.addressString else { return nil }
+            return PairedBluetoothDevice(address: address, name: device.name ?? "", connected: device.isConnected())
+        }
     }
 }
 
@@ -81,7 +91,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var remoteInputHandler: RemoteInputHandler?
     private var mediaKeyInterceptor: MediaKeyInterceptor?
     private var consumedRemoteMediaButtons: Set<String> = []
-    private let agentPanel = AgentPanelController()
     private let advancedMenu = AdvancedMenuController()
     private var microphoneHealthTimer: Timer?
     private var bridgeWakeObserver: NSObjectProtocol?
@@ -95,6 +104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var initialBluetoothConnections: Set<String> = []
     private var initialBluetoothConnectionTimer: Timer?
     private var pendingIdleDisconnects: Set<String> = []
+    private var connectedRemoteAddresses: Set<String> = []
+    private var pendingBridgeRecovery: UUID?
     private let remoteConnectionRecoveryProbe = RemoteConnectionRecoveryProbe()
     private var inputAccessPollTimer: Timer?
     private var controlAccessPollTimer: Timer?
@@ -129,7 +140,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Which Siri Remote family is attached decides the button profile and the microphone
         // path, and it is only knowable once its HID interfaces are open.
         remoteInputHandler?.onConnectedFamiliesChanged = { [weak self] families in
-            self?.menuBarManager.updateConnectedFamilies(families)
+            guard let self, !self.didCleanUp else { return }
+            self.menuBarManager.updateConnectedFamilies(families)
+            self.refreshRemoteConnections()
         }
         remoteInputHandler?.onGenerationChanged = { [weak self] generation in
             self?.menuBarManager.updateRemoteGeneration(generation)
@@ -184,18 +197,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarManager.setStatusRefreshHandler { [weak self] in
             self?.refreshPermissionStates()
         }
-        menuBarManager.setAgentPanelHandler { [weak self] in self?.agentPanel.toggle() }
-        remoteInputHandler?.onSiriDoublePress = { [weak self] in
-            guard let self else { return }
-            self.caretController.cancel()
-            self.advancedMenu.dismiss()
-            self.agentPanel.show(fresh: !self.agentPanel.agent.isRunning)
-        }
-        remoteInputHandler?.onAgentRequested = { [weak self] in
-            self?.caretController.cancel()
-            self?.advancedMenu.dismiss()
-            self?.agentPanel.remotePress()
-        }
         menuBarManager.setRemoteIdleTimeoutHandler { [weak self] timeout in
             self?.remoteInputHandler?.updateRemoteIdleTimeout(timeout)
         }
@@ -215,7 +216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         remoteInputHandler?.onAdvancedButton = { [weak self] button, pressed, device, generation in
             guard let self else { return false }
-            if self.agentPanel.handleRemoteButton(button, pressed: pressed) { return true }
             if button == "select", pressed { self.advancedMenu.dismiss() }
             if self.caretController.button(button, pressed: pressed, device: device, generation: generation) { return true }
             if self.advancedMenu.handle(button: button, pressed: pressed, device: device, generation: generation) { return true }
@@ -226,9 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.menuBarManager.updateBluetoothAccessState(state)
             if state == .allowed {
                 self?.startBluetoothConnectionMonitoringIfAuthorized()
-            } else {
-                self?.remoteConnectionRecoveryProbe.invalidate()
             }
+            self?.refreshRemoteConnections()
         }
         menuBarManager.updateBluetoothAccessState(bluetoothAccessManager.state)
         startBluetoothConnectionMonitoringIfAuthorized()
@@ -279,16 +278,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return false }
             return self.handleInterceptedMediaKey(keyType, isPressed: isPressed, remoteSource: remoteSource)
         }
+        microphoneBridgeManager.onSetupChanged = { [weak self] in self?.refreshRemoteConnections() }
         refreshInputMonitoringAccess()
         refreshAccessibilityAccess()
+        refreshRemoteConnections()
         menuBarManager.showOnboardingIfNeeded()
         VolumeRevertGuard.shared.prewarm()
         bridgeWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.recoverFromStaleHIDInterfacesIfNeeded()
-                self?.microphoneBridgeManager.recoverIfArmed()
+                guard let self, !self.didCleanUp else { return }
+                SoundcoreManager.shared.synchronizeRoute()
+                self.pendingBridgeRecovery = self.microphoneBridgeManager.activeSession
+                self.remoteConnectionRecoveryProbe.invalidate()
+                self.recoverFromStaleHIDInterfacesIfNeeded()
             }
         }
         microphoneHealthTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
@@ -308,7 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func recoverFromStaleHIDInterfacesIfNeeded() {
         guard let remoteInputHandler else { return }
         guard remoteInputHandler.hasStaleInterfaces() else {
-            recoverMissingRemoteInterfaces()
+            refreshRemoteConnections()
             return
         }
         rmDebug("🛰 HID watchdog: held interfaces vanished from the IOKit registry; re-arming detection")
@@ -317,22 +321,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         remoteDetector?.stopDetection()
         hidDetectionStarted = false
         startHIDDetectionIfNeeded()
+        refreshRemoteConnections()
     }
 
     /// Also handles zero open interfaces after an idle disconnect, which the registry-ID
     /// watchdog cannot detect. Read connection state without initiating any Bluetooth link.
-    private func recoverMissingRemoteInterfaces() {
-        guard !didCleanUp, remoteInputHandler != nil else { return }
-        remoteConnectionRecoveryProbe.refresh(authorization: bluetoothAccessManager.state) { [weak self] connected in
+    private func refreshRemoteConnections() {
+        guard !didCleanUp else { return }
+        guard bluetoothAccessManager.state == .allowed else {
+            remoteConnectionRecoveryProbe.invalidate()
+            connectedRemoteAddresses.removeAll()
+            microphoneBridgeManager.disconnected()
+            return
+        }
+        remoteConnectionRecoveryProbe.refresh(authorization: .allowed) { [weak self] devices in
             guard let self, !self.didCleanUp, self.bluetoothAccessManager.state == .allowed,
-                  let remoteInputHandler = self.remoteInputHandler else { return }
-            // Use current handle/idle ownership, never the state from before the query.
+                  let input = self.remoteInputHandler else { return }
+            let connected = Set(devices.filter(\.connected).map(\.address))
             self.remoteDetector?.recoverMissingInterfaces(
-                opened: remoteInputHandler.openedInterfaceIDs,
-                connectedAddresses: connected,
+                opened: input.openedInterfaceIDs, connectedAddresses: connected,
                 disconnectingAddresses: self.pendingIdleDisconnects
             )
+            let remotes = SiriRemoteConnection(paired: devices, hidKeys: input.wirelessRemoteKeys,
+                                               disconnecting: self.pendingIdleDisconnects)
+            self.connectedRemoteAddresses = remotes.addresses
+            let restart = self.pendingBridgeRecovery != nil &&
+                self.pendingBridgeRecovery == self.microphoneBridgeManager.activeSession
+            self.pendingBridgeRecovery = nil
+            self.microphoneBridgeManager.synchronize(remotes, recover: restart)
         }
+    }
+
+    /// Drop the last link immediately, even if a Bluetooth query is still in flight.
+    private func removeRemoteLink(_ address: String?) {
+        guard let address, let key = RemoteInterfaceRecovery.bluetoothAddress(address),
+              connectedRemoteAddresses.remove(key) != nil, connectedRemoteAddresses.isEmpty else { return }
+        microphoneBridgeManager.disconnected()
     }
 
     /// PacketLogger can remain alive while its local HCI capture session silently stops
@@ -436,6 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !didCleanUp else { return }
         bluetoothConnectionEdges.disconnect(address)
         remoteConnectionRecoveryProbe.invalidate()
+        removeRemoteLink(address)
         caretController.reset()
         if let address {
             // The notification is spent once it fires; the connect handler re-arms it.
@@ -452,7 +477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !didCleanUp else { return }
         guard bluetoothConnectionEdges.connect(address) else { return }
         remoteConnectionRecoveryProbe.invalidate()
-        recoverMissingRemoteInterfaces()
+        refreshRemoteConnections()
         if let address,
            initialBluetoothConnections.remove(address) != nil {
             rmDebug("📡 Ignoring existing Bluetooth connection replay: \(deviceDescription)")
@@ -476,6 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !didCleanUp else { return }
         remoteConnectionRecoveryProbe.invalidate()
         pendingIdleDisconnects.insert(deviceKey)
+        removeRemoteLink(deviceKey)
         // CoreBluetooth cancellation completes asynchronously. Give it a short head start so
         // IOBluetooth does not close and immediately reopen a link that still has a GATT client.
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
@@ -518,11 +544,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// capture.
     private func scheduleBridgeRecovery(reason: String) {
         bluetoothBridgeRecoveryTimer?.invalidate()
+        let session = microphoneBridgeManager.activeSession
         bluetoothBridgeRecoveryTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.bluetoothBridgeRecoveryTimer = nil
-                self.microphoneBridgeManager.recoverIfArmed()
+                self.pendingBridgeRecovery = session
+                self.refreshRemoteConnections()
             }
         }
     }
@@ -530,12 +558,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard menuBarManager != nil else { return }
         refreshPermissionStates()
+        refreshRemoteConnections()
         // Return from Installer or Login Items without waiting for the health timer.
         menuBarManager.refresh()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if agentPanel.dockClicked() { return true }
         menuBarManager?.showSettings()
         return true
     }
@@ -558,7 +586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !didCleanUp else { return }
         didCleanUp = true
         remoteConnectionRecoveryProbe.invalidate()
-        agentPanel.agent.stop()
+        microphoneBridgeManager?.onSetupChanged = nil
         SoundcoreManager.shared.shutdown()
 
         if let bridgeWakeObserver {
@@ -748,6 +776,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshPermissionStates() {
+        SoundcoreManager.shared.synchronizeRoute()
+        startBluetoothConnectionMonitoringIfAuthorized()
         menuBarManager.updateBluetoothAccessState(bluetoothAccessManager.state)
         refreshInputMonitoringAccess()
         refreshAccessibilityAccess()

@@ -1,3 +1,4 @@
+import RemoteAudioProtocol
 import CryptoKit
 import XCTest
 @testable import VibeBridge
@@ -62,6 +63,11 @@ final class SoundcoreTests: XCTestCase {
         let source = try SoundcoreAudioSource(onSamples: { _ in })
         let level = try source.append(packet + Data(repeating: 0, count: 160 - packet.count))
         XCTAssertGreaterThan(level, 0.001)
+        let reference = try SoundcoreAudioSource(onSamples: { _ in })
+        _ = try reference.append(packet)
+        source.updateGain(VoiceInputGain(decibels: 6))
+        let next = try reference.append(packet)
+        XCTAssertEqual(try source.append(packet), next * VoiceInputGain(decibels: 6).multiplier, accuracy: 0.001)
     }
 
     func testStartupBurstKeepsLatestAudioAndResumesAfterUnderrun() {

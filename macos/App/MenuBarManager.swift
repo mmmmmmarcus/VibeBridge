@@ -99,7 +99,7 @@ enum ButtonAction: String, CaseIterable, Sendable {
     case spaceKey = "Space: Voice Input"
     case rightCmd = "Right Command: 3rd-party Voice Input"
     case rightOpt = "Right Option: 3rd-party Voice Input"
-    case launchAgentClient = "Toggle Codex / Claude Desktop"
+    case switchCodexClaude = "Toggle Codex / Claude Desktop"
     case bulletIndent = "Bullet: New / Indent"
     case bulletOutdent = "Bullet: Outdent / Remove"
     // Keep the persisted raw value stable for existing Siri-button assignments.
@@ -112,7 +112,6 @@ enum ButtonAction: String, CaseIterable, Sendable {
     case commandEnter = "Command + Enter: Send"
     case undo = "Undo"
     case redo = "Redo"
-    case computerUse = "Computer Use"
     case audioOnly = "Audio only"
     /// Per-app profiles (2026-11-10): the Skill trigger pinned to one host's character instead
     /// of `skillPicker`'s detection of the frontmost app. Claude's seed uses `/`, ChatGPT's `$`.
@@ -161,7 +160,7 @@ let remoteButtonDescriptors: [RemoteButtonDescriptor] = [
     RemoteButtonDescriptor(key: "back", label: "Back Button", defaultAction: .backspace, supportsHold: false),
     RemoteButtonDescriptor(key: "tv", label: "TV Button", defaultAction: .shiftEnter, supportsHold: false),
     RemoteButtonDescriptor(key: "siri", label: "Siri Button", defaultAction: .spaceKey, supportsHold: true),
-    RemoteButtonDescriptor(key: "playPause", label: "Play/Pause Button", defaultAction: .launchAgentClient, supportsHold: false),
+    RemoteButtonDescriptor(key: "playPause", label: "Play/Pause Button", defaultAction: .none, supportsHold: false),
     RemoteButtonDescriptor(key: "select", label: "Clickpad Center", defaultAction: .positionCaret, supportsHold: false),
     RemoteButtonDescriptor(key: "navUp", label: "Clickpad Up", defaultAction: .upKey, supportsHold: false),
     RemoteButtonDescriptor(key: "navDown", label: "Clickpad Down", defaultAction: .downKey, supportsHold: false),
@@ -243,7 +242,6 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     private var batteryRefreshInFlight = false
     private var lastBatteryRefreshAt: Date?
     private let batteryRefreshInterval: TimeInterval = 300
-    private var agentPanelHandler: (() -> Void)?
     private var bridgeObserver: AnyCancellable?
 
     init(statusItem: NSStatusItem, microphoneBridgeManager: SiriBridge) {
@@ -257,7 +255,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         soundcoreObserver = SoundcoreManager.shared.$status.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
             self?.rebuildMenu()
         }
-        bridgeObserver = microphoneBridgeManager.$status.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
+        bridgeObserver = microphoneBridgeManager.$status.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.rebuildMenu()
         }
     }
@@ -412,12 +410,10 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
                     selectGeneration: { [weak self] generation in self?.editingGeneration = generation; self?.rebuildMenu() },
                     addProfile: { [weak self] bundleID, name in self?.addProfile(bundleID: bundleID, name: name) },
                     removeProfile: { [weak self] id in self?.removeProfile(id) },
-                    toggleBridge: { [weak self] in self?.toggleBridge() },
                     copyDiagnostics: { [weak self] in self?.copyDiagnostics() },
                     openAppLog: { [weak self] in self?.openAppLog() },
                     refreshDiagnostics: { [weak self] in self?.refresh() },
-                    showOnboarding: { [weak self] in self?.showOnboarding() },
-                    openAgentPanel: { [weak self] in self?.agentPanelHandler?() }
+                    showOnboarding: { [weak self] in self?.showOnboarding() }
                 )
             )
         }
@@ -428,8 +424,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     }
 
     /// A double-height banner row: an SF Symbol glyph, a bold label, and an optional
-    /// trailing action button. Used for both the stopped-bridge and disconnected-remote
-    /// notices so they share one look.
+    /// trailing action button.
     private func makeBanner(
         symbolName: String,
         text: String,
@@ -494,15 +489,9 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     /// stays equal to this whatever the text metrics do.
     private static let statusRowPadding: CGFloat = 6.5
 
-    private func makeDeviceStatusItem(microphoneStatus: MicrophoneBridgeStatus, soundcore: Bool = false) -> NSMenuItem {
-        let connected = soundcore || remoteConnected
-
-        let statusTitle: String
-        if !connected {
-            statusTitle = "Disconnected"
-        } else {
-            statusTitle = soundcore ? SoundcoreManager.shared.status : (microphoneStatus.running ? "Connected" : "Microphone off")
-        }
+    private func makeDeviceStatusItem(soundcore: Bool = false) -> NSMenuItem {
+        let connected = soundcore ? SoundcoreManager.shared.ready : (remoteConnected || microphoneBridgeManager.remoteConnected)
+        let statusTitle = connected ? "Connected" : (soundcore ? "Connecting…" : "Disconnected")
         let deviceName: String
         if soundcore {
             deviceName = "Soundcore Work"
@@ -615,45 +604,23 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         publishDiagnostics()
         onboardingWindowController?.update(access: onboardingAccess)
 
-        let microphoneStatus = microphoneBridgeManager.menuStatus()
-        if remoteConnected { menu.addItem(makeDeviceStatusItem(microphoneStatus: microphoneStatus)) }
+        let showRemote = remoteConnected || microphoneBridgeManager.remoteConnected
+        if showRemote { menu.addItem(makeDeviceStatusItem()) }
         if SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting {
-            menu.addItem(makeDeviceStatusItem(microphoneStatus: microphoneStatus, soundcore: true))
+            menu.addItem(makeDeviceStatusItem(soundcore: true))
         }
-        if remoteConnected || SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting {
+        if showRemote || SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting {
             menu.addItem(.separator())
         }
-
-        let route = microphoneStatus.outputDeviceName
-        if let route {
-            menu.addItem(NSMenuItem(title: route, action: nil, keyEquivalent: ""))
-        } else {
-            addActionItem("Install Virtual Microphone…", action: #selector(installDriver), to: menu)
-        }
-        if microphoneStatus.running || (route != nil && !SoundcoreManager.shared.microphoneActive) {
-            addActionItem(microphoneStatus.running ? "Stop Siri Remote Microphone" : "Enable Siri Remote Microphone…",
-                          action: #selector(toggleBridge), to: menu)
-        }
-        let sound = SoundcoreManager.shared
-        if sound.bridging || (sound.ready && !sound.microphoneActive && !microphoneStatus.running && route != nil) {
-            addActionItem(SoundcoreManager.shared.bridging ? "Stop Soundcore Microphone" : "Start Soundcore Microphone",
-                          action: #selector(toggleSoundcore), to: menu)
-        }
-        menu.addItem(.separator())
 
         // Settings must remain reachable before pairing and while the remote sleeps.
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
-        let agentItem = NSMenuItem(title: "Computer Use", action: #selector(toggleAgentPanel), keyEquivalent: "")
-        agentItem.target = self
-        menu.addItem(agentItem)
 
         menu.addItem(.separator())
 
-        // Permissions appear only while something still needs granting, pinned to the top.
-        // A missing permission is the real reason the remote won't connect, so it takes
-        // precedence over the disconnected notice below.
+        // Permissions appear only while something still needs granting.
         let bluetoothNeeded = bluetoothAccessState != .allowed
         // .unavailable means the HID manager failed to open for a non-permission reason;
         // there is nothing to grant, so it gets its own retry banner instead of being
@@ -676,9 +643,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
             menu.addItem(NSMenuItem.separator())
         }
 
-        // The HID-failure banner also stays above the disconnected guard: detection is
-        // independent of the remote's connection, and retrying it must remain reachable
-        // while the remote is offline.
+        // Detection can be retried even when the remote is offline.
         if remoteInputState == .unavailable {
             menu.addItem(makeBanner(
                 symbolName: "exclamationmark.triangle.fill",
@@ -687,14 +652,6 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
                 buttonAction: #selector(retryInputDetection)
             ))
             menu.addItem(NSMenuItem.separator())
-        }
-
-        // Keep the disconnected menu short. The settings window remains available above.
-        guard remoteConnected else {
-            let quitItem = NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q")
-            quitItem.target = self
-            menu.addItem(quitItem)
-            return
         }
 
         let quitItem = NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q")
@@ -757,18 +714,12 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         return submenu
     }
 
-    /// Settings' Device and About panes. The at-a-glance status (Bluetooth /
-    /// Battery / Bridge) lives in the top-level menu; detail fields fill in once the async
-    /// diagnostics snapshot arrives, and Copy Diagnostics exports the full report.
     private func publishDiagnostics() {
         guard let settingsWindowController else { return }
         let state = microphoneBridgeManager.diagnostics(remote: remoteName)
         settingsWindowController.update(diagnostics: state)
     }
 
-    @objc private func installDriver() { AudioRoute.openInstaller() }
-    @objc private func toggleBridge() { microphoneBridgeManager.toggle(); rebuildMenu() }
-    @objc private func toggleSoundcore() { SoundcoreManager.shared.setSystemInput(!SoundcoreManager.shared.bridging) }
     private func setUpPrivilegedHelper() { microphoneBridgeManager.setUpHelper(); rebuildMenu() }
     private func copyDiagnostics() {
         let state = microphoneBridgeManager.diagnostics(remote: remoteName)
@@ -792,15 +743,6 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     }
 
     @objc private func noop() {}
-
-    func setAgentPanelHandler(_ handler: @escaping () -> Void) {
-        agentPanelHandler = handler
-    }
-
-    @objc func toggleAgentPanel() {
-        rmDebug("🤖 Agent panel requested from the menu")
-        agentPanelHandler?()
-    }
 
     private func addActionItem(_ title: String, action: Selector, to menu: NSMenu) {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")

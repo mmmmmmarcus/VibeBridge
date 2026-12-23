@@ -12,15 +12,6 @@ contents="$stage/VibeBridge.app/Contents"
 mkdir -p "$contents"/{MacOS,Library/LaunchDaemons,Resources}
 cp "$bin/VibeBridge" "$bin/VibeBridgeHelper" "$contents/MacOS/"
 cp -R "$bin/VibeBridge_VibeBridge.bundle" "$contents/Resources/"
-mkdir -p "$contents/Helpers/AgentDesktop"
-for tool in agent-desktop agent-desktop-macos-helper; do
-    executable="$contents/Helpers/AgentDesktop/$tool"
-    cp "Vendor/AgentDesktop/$tool" "$executable"
-    [[ "$(lipo -archs "$executable")" == arm64 ]]
-    codesign --force --options runtime --timestamp=none --sign "$identity" "$executable"
-    codesign --verify --strict "$executable"
-done
-cp Vendor/AgentDesktop/LICENSE "$contents/Resources/AgentDesktop-LICENSE"
 cp ../LICENSE THIRD_PARTY_NOTICES.md "$contents/Resources/"
 # Ship the standalone HAL installer and its corresponding source inside the
 # signed app. Building the app never installs the driver on the build machine.
@@ -39,7 +30,7 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to Siri Remote and Soundcore Work, read battery status and stream audio when you request it.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to devices and read battery status. Soundcore Work streams when connected. Hold Siri to send remote audio.</string>
   <key>NSBluetoothPeripheralUsageDescription</key><string>Connect to Siri Remote and Soundcore Work.</string>
 </dict></plist>
 PLIST
