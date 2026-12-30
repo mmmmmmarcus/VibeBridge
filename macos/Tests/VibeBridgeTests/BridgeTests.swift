@@ -1,9 +1,21 @@
-import Foundation
+import AppKit
 import XCTest
 import RemoteAudioProtocol
 @testable import VibeBridge
 
 final class BridgeTests: XCTestCase {
+    @MainActor func testDeviceTitlesFitOnOneLineWithoutShrinkingSettingsPane() {
+        let insets = 4 * SettingsMetrics.md + SettingsMetrics.rowIcon + 2 * SettingsMetrics.lg
+        let available = SettingsMetrics.sidebarWidth - insets
+        let font = NSFont.preferredFont(forTextStyle: .body)
+        for tab in SettingsTab.deviceTabs {
+            XCTAssertFalse(tab.title.contains("\n"))
+            let width = (tab.title as NSString).size(withAttributes: [.font: font]).width
+            XCTAssertLessThanOrEqual(ceil(width), available, tab.title)
+        }
+        XCTAssertEqual(SettingsWindowController.size.width - SettingsMetrics.sidebarWidth, 530)
+    }
+
     func testPrefersVibeBridgeAndFallsBackToBlackHole() {
         let physical = AudioRoute(name: "MacBook Pro Speakers", uid: "builtin")
         let blackhole = AudioRoute(name: "BlackHole 2ch", uid: "BlackHole2ch_UID")
@@ -56,7 +68,7 @@ extension BridgeTests {
     func testOnlyThirdPartySiriActionsAreOffered() {
         let choices = ButtonAction.allCases.filter(\.isAssignableToSiriButton)
         XCTAssertEqual(choices.map { HoldKey($0) }, [.space, .command, .option, .none])
-        XCTAssertEqual(SettingsTab.allCases, [.remoteGlass, .remote, .soundcore, .about])
+        XCTAssertEqual(SettingsTab.allCases, [.remoteGlass, .remote, .soundcore, .dji, .about])
     }
 
     func testRemoteControlEventsRequireKnownSourceAndFreshPress() throws {

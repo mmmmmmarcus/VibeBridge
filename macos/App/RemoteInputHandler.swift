@@ -58,7 +58,7 @@ final class RemoteInputHandler {
     private var interfaceDescriptors: [ObjectIdentifier: RemoteInterfaceDescriptor] = [:]
     private var lastReportedGeneration: RemoteGeneration = .unknown
     /// Generation per physical remote, keyed by `RemoteInterfaceDescriptor.deviceKey`.
-    private var deviceGenerations: [String: RemoteGeneration] = [:]
+    private(set) var deviceGenerations: [String: RemoteGeneration] = [:]
 
     var onAdvancedButton: ((String, Bool, String, RemoteGeneration) -> Bool)?
     /// Observe the native HID edge before menu/AX/bridge work can re-enter the event loop.
@@ -70,7 +70,7 @@ final class RemoteInputHandler {
     var wirelessRemoteKeys: Set<String> {
         Set(deviceGenerations.compactMap { $0.value == .unknown ? nil : $0.key })
     }
-    var onConnectedFamiliesChanged: (([RemoteGeneration: String]) -> Void)?
+    var onRemoteInterfacesChanged: (() -> Void)?
     /// The Bluetooth name of the remote the menu describes, or nil when it cannot be read.
     var onRemoteNameChanged: ((String?) -> Void)?
     private var lastReportedName: String?
@@ -90,10 +90,10 @@ final class RemoteInputHandler {
     private var remoteIdleTimeout = RemoteIdleTimeout.load()
     private var remoteIdleTracker = RemoteIdleTracker()
 
-    /// Called after the selected idle window. The app owns IOBluetooth and closes the matching
+    /// Called for manual and idle disconnects. The app owns IOBluetooth and closes the matching
     /// baseband connection; stopping HID keepalive first still lets firmware sleep naturally if
     /// the explicit disconnect is unavailable.
-    var onRemoteIdleDisconnectRequested: ((String) -> Void)?
+    var onRemoteDisconnectRequested: ((String) -> Void)?
 
     /// Last observed pressed/released state per logical button. A Siri Remote may mirror a
     /// button over multiple HID interfaces, so this collapses duplicates into one transition.
@@ -207,12 +207,7 @@ final class RemoteInputHandler {
         // reports.
         deviceGenerations = RemoteGeneration.classifyAll(interfaces: descriptors)
         generation = RemoteGeneration.primary(interfaces: descriptors)
-        var families: [RemoteGeneration: String] = [:]
-        for (key, family) in deviceGenerations where family != .unknown {
-            let interfaces = descriptors.filter { $0.deviceKey == key }
-            families[family] = RemoteGeneration.primaryName(interfaces: interfaces) ?? family.displayName
-        }
-        onConnectedFamiliesChanged?(families)
+        onRemoteInterfacesChanged?()
         // The name belongs to the same physical remote as `generation`, but it can change
         // without it: interfaces arrive one at a time, and swapping between two remotes of
         // the same family never moves the generation. Report it before the guard below.
@@ -402,8 +397,7 @@ final class RemoteInputHandler {
                 )
                 for deviceKey in due {
                     rmDebug("📡 Remote idle timeout reached; requesting disconnect for \(deviceKey)")
-                    self.releaseInterfacesForIdleDisconnect(deviceKey: deviceKey)
-                    self.onRemoteIdleDisconnectRequested?(deviceKey)
+                    self.disconnectRemote(deviceKey: deviceKey)
                 }
             }
         }
@@ -421,7 +415,8 @@ final class RemoteInputHandler {
 
     /// Release every IOHID claim before closing the Bluetooth baseband link. Leaving even one
     /// interface open makes macOS reconnect immediately to satisfy that outstanding client.
-    private func releaseInterfacesForIdleDisconnect(deviceKey: String) {
+    func disconnectRemote(deviceKey: String) {
+        guard wirelessRemoteKeys.contains(deviceKey) else { return }
         let interfaceIDs = interfaceDescriptors.compactMap { interfaceID, descriptor in
             descriptor.deviceKey == deviceKey ? interfaceID : nil
         }
@@ -433,7 +428,8 @@ final class RemoteInputHandler {
         releaseAllPendingTapKeys()
         refreshGeneration()
         updateRemoteConnectionManagement()
-        rmDebug("📡 Released \(interfaceIDs.count) remote HID interface(s) for idle disconnect")
+        rmDebug("📡 Released \(interfaceIDs.count) remote HID interface(s) for disconnect")
+        onRemoteDisconnectRequested?(deviceKey)
     }
 
     private func sendRemoteKeepAlive(on device: IOHIDDevice) {

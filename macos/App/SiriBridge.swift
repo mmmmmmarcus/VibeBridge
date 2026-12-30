@@ -68,6 +68,16 @@ enum PrivilegedHelperState {
     }
 }
 
+struct SiriReleaseDelays: Equatable {
+    let glass: TimeInterval
+    let aluminum: TimeInterval
+
+    init(defaults: UserDefaults = .standard) {
+        glass = VoiceReleaseBuffer.load(.siriGlass, defaults: defaults).effectiveDuration
+        aluminum = VoiceReleaseBuffer.load(.siriAluminum, defaults: defaults).effectiveDuration
+    }
+}
+
 @MainActor
 final class SiriBridge: ObservableObject {
     @Published private(set) var status = "Off"
@@ -91,7 +101,8 @@ final class SiriBridge: ObservableObject {
     private var drainAfter: Date?
     private var waitingForCapture = false
     private var tail: TimeInterval = 0
-    private var aluminumTail: TimeInterval = 0
+    private var activeDelays = SiriReleaseDelays()
+    private var delayRefresh: Task<Void, Never>?
 
     static let shared = SiriBridge()
     var shortcut: (RemoteGeneration) -> ButtonAction = { _ in .audioOnly }
@@ -169,6 +180,20 @@ final class SiriBridge: ObservableObject {
         if armed { stop() } else { status = "Off" }
     }
 
+    /// The helper takes both delays when it starts. Coalesce slider changes and
+    /// wait for any active hold and its queued audio to finish before refreshing.
+    func releaseDelayChanged() {
+        guard armed else { return }
+        delayRefresh?.cancel()
+        delayRefresh = Task { [weak self] in
+            repeat {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, self?.armed == true else { return }
+            } while self?.speaking == true
+            self?.onSetupChanged?()
+        }
+    }
+
     /// Only a fresh connection snapshot may open the helper. These paths never
     /// register a daemon, open Installer or ask for permissions.
     func synchronize(_ remotes: SiriRemoteConnection, recover: Bool) {
@@ -176,9 +201,10 @@ final class SiriBridge: ObservableObject {
         let newlyConnected = !remoteConnected
         remoteConnected = true
         let route = AudioRoute.current()
+        let delays = SiriReleaseDelays()
         let action = remotes.action(armed: armed, speaking: speaking,
                                     ready: helperState == .ready && route != nil,
-                                    needsRecovery: recover || remotes.labels != labels || activeRoute != route)
+                                    needsRecovery: recover || remotes.labels != labels || activeRoute != route || activeDelays != delays)
         switch action {
         case .idle:
             if newlyConnected { status = "Off" }
@@ -190,13 +216,13 @@ final class SiriBridge: ObservableObject {
         case .start: break
         }
         guard let route, ProcessInfo.processInfo.systemUptime >= retryAfter else { return }
-        start(route: route, labels: remotes.labels)
+        start(route: route, labels: remotes.labels, delays: delays)
     }
 
-    private func start(route: AudioRoute, labels: Set<String>) {
+    private func start(route: AudioRoute, labels: Set<String>, delays: SiriReleaseDelays) {
         self.labels = labels
         do {
-            output = try VirtualMicrophone(device: route, siri: true)
+            output = try VirtualMicrophone(device: route, source: .siri)
         } catch {
             stop("Cannot open \(route.name). Check the device in Audio MIDI Setup.")
             return
@@ -230,8 +256,8 @@ final class SiriBridge: ObservableObject {
         client.resume()
         guard let proxy = client.remoteObjectProxyWithErrorHandler({ _ in receiver.disconnected() }) as? CaptureService
         else { stop("Helper unavailable."); return }
-        aluminumTail = VoiceReleaseBuffer.load(.siriAluminum).effectiveDuration
-        proxy.start(remoteLabels: Array(labels), glassTail: VoiceReleaseBuffer.load(.siriGlass).effectiveDuration, aluminumTail: aluminumTail) { [weak self] ok in
+        activeDelays = delays
+        proxy.start(remoteLabels: Array(labels), glassTail: delays.glass, aluminumTail: delays.aluminum) { [weak self] ok in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.session == token else { return }
                 self.waitingForCapture = false
@@ -267,7 +293,8 @@ final class SiriBridge: ObservableObject {
             do { decoder = try OpusDecoder() }
             catch { stop("Siri audio decoder unavailable."); return }
             gain = VoiceInputGain.load(device)
-            tail = device == .siriAluminum ? aluminumTail : 0
+            // Glass already applies its cutoff to recorded frame numbers in the helper.
+            tail = device == .siriAluminum ? activeDelays.aluminum : 0
             drainAfter = nil
             lastPacket = Date()
             if !speaking {
@@ -301,6 +328,7 @@ final class SiriBridge: ObservableObject {
     func stop(_ message: String = "Off") {
         session = UUID()
         watchdog?.cancel()
+        delayRefresh?.cancel()
         finish()
         connection?.invalidate()
         connection = nil

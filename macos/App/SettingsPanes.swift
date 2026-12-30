@@ -1,11 +1,12 @@
 import AppKit
 import SwiftUI
 import RemoteAudioProtocol
+import ServiceManagement
 
 /// Settings metrics and colors, matching Spotter's Settings window so both apps read as one
-/// family: a 190-point sidebar of icon-tile rows and native grouped-Form panes.
+/// family: a sidebar of icon-tile rows and native grouped-Form panes.
 enum SettingsMetrics {
-    static let sidebarWidth: CGFloat = 190
+    static let sidebarWidth: CGFloat = 230
     static let rowIcon: CGFloat = 20
     static let xs: CGFloat = 4
     static let sm: CGFloat = 6
@@ -61,6 +62,7 @@ struct SettingsRootView: View {
                                restoreDefaults: restoreDefaults, actions: actions,
                                setIdleTimeout: { timeout in setIdleTimeout(timeout) })
                 case .soundcore: SoundcorePane()
+                case .dji: DJIPane(mic: .shared)
                 case .about: AboutPane(actions: actions)
                 }
             }
@@ -143,9 +145,8 @@ private struct SettingsSidebarRow: View {
                             .foregroundStyle(.secondary)
                     }
                     .frame(width: SettingsMetrics.rowIcon, height: SettingsMetrics.rowIcon)
-                Text(tab.sidebarTitle).font(.body).lineLimit(2)
+                Text(tab.title).font(.body).lineLimit(1)
                 Spacer(minLength: 0)
-
             }
             .padding(.horizontal, SettingsMetrics.md)
             .padding(.vertical, SettingsMetrics.sm)
@@ -405,11 +406,32 @@ struct SettingsListActions<Content: View>: View {
 
 // MARK: - Remote
 
-/// Controls: what the remote's buttons and touch surface do. The profile switcher sits in the
-/// window's top-right corner; below, the CAD remote with a glass pill beside every button (click
-/// one to choose what that button does) and Restore Defaults for the edited profile, then the
-/// text-cursor gesture, which is the one control that is no button (formerly its own Text Cursor
-/// pane; merged on 2026-11-11 at the user's request, with the device settings moved to Device).
+struct DeviceConnectionSection<Actions: View>: View {
+    let connected: Bool
+    var status: String = "Disconnected"
+    var battery: Int? = nil
+    var caseBattery: Int? = nil
+    var name: String? = nil
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        Section {
+            if let name { LabeledContent("Device", value: name) }
+            SettingsRow(title: "Connection", statusDot: connected ? .green : .gray) {
+                Text(connected ? "Connected" : status)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityIdentifier("settings.connection")
+            }
+            if connected {
+                LabeledContent("Battery", value: battery.map { "\($0)%" } ?? "Unknown")
+                if let caseBattery { LabeledContent("Case Battery", value: "\(caseBattery)%") }
+            }
+            actions
+        }
+    }
+}
+
 private struct RemotePane: View {
     @ObservedObject var model: RemoteSettingsModel
     let setSiriAction: (ButtonAction) -> Void
@@ -425,6 +447,24 @@ private struct RemotePane: View {
 
     var body: some View {
         SettingsPane(title: generation == .glassTouchSurface ? "Glass" : "Aluminum") {
+            if model.snapshot.remotes.isEmpty {
+                DeviceConnectionSection(connected: false) {
+                    Button("Pair…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            } else {
+                ForEach(model.snapshot.remotes) { remote in
+                    DeviceConnectionSection(
+                        connected: true, battery: model.snapshot.batteries[remote.id],
+                        name: model.snapshot.remotes.count > 1 ? remote.displayName : nil
+                    ) {
+                        Button("Disconnect") { actions.disconnectRemote(remote) }
+                    }
+                }
+            }
             Section {
                 RemoteHero(snapshot: model.snapshot, mode: mode, advanced: advanced[generation] ?? [:],
                            setSiriAction: setSiriAction, setButtonAction: actions.setButtonAction,
@@ -455,9 +495,7 @@ private struct RemotePane: View {
                         .accessibilityIdentifier("settings.restoreDefaults")
                     }
             }
-            VoiceInputGainSection(device: generation == .glassTouchSurface ? .siriGlass : .siriAluminum)
-                .id(generation)
-            VoiceReleaseBufferSection(device: generation == .glassTouchSurface ? .siriGlass : .siriAluminum)
+            VoiceInputSection(device: generation == .glassTouchSurface ? .siriGlass : .siriAluminum)
                 .id(generation)
             Section("Text Cursor") {
                 CursorDemo(generation: generation)
@@ -469,7 +507,16 @@ private struct RemotePane: View {
                         ? "Slide on the touch surface to move the cursor. Click to confirm or press Siri to cancel."
                         : "Slide on the clickpad to move the cursor. Click the center to confirm or press Siri to cancel.")
             }
-            DevicePane(model: model, setIdleTimeout: { timeout in setIdleTimeout(timeout) })
+            Section {
+                SettingsRow(title: "Auto Disconnect") {
+                    Picker("", selection: Binding(get: { model.snapshot.idleTimeout }, set: setIdleTimeout)) {
+                        ForEach(RemoteIdleTimeout.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityIdentifier("settings.idleTimeout")
+                }
+            }
         }
         .onAppear { advanced = AdvancedMenuMapping.load() }
     }
@@ -485,63 +532,6 @@ private struct RemotePane: View {
 enum ControlsMode: String, CaseIterable {
     case normal, advanced
     var title: String { self == .normal ? "Normal" : "Advanced" }
-}
-
-private struct DevicePane: View {
-    @ObservedObject var model: RemoteSettingsModel
-    let setIdleTimeout: @MainActor @Sendable (RemoteIdleTimeout) -> Void
-
-    var body: some View {
-        Group {
-            // Status first, then Auto Disconnect in its own group; neither has a header
-            // (user's layout, 2026-11-12).
-            Section { status }
-            Section {
-                SettingsRow(title: "Auto Disconnect") {
-                    Picker("", selection: Binding(get: { model.snapshot.idleTimeout }, set: setIdleTimeout)) {
-                        ForEach(RemoteIdleTimeout.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityIdentifier("settings.idleTimeout")
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var status: some View {
-        let snapshot = model.snapshot
-        SettingsRow(title: "Bluetooth") {
-            HStack(spacing: SettingsMetrics.sm) {
-                Text(snapshot.connected ? (snapshot.remoteName ?? snapshot.generation.displayName) : "Disconnected")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Circle()
-                    .fill(snapshot.connected ? Color.green : Color.gray)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("settings.connection")
-            if !snapshot.connected {
-                Button("Pair…") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-            }
-        }
-        if snapshot.connected {
-            SettingsRow(title: "Battery") {
-                Text(batteryText(snapshot)).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func batteryText(_ snapshot: RemoteSettingsSnapshot) -> String {
-        guard let percent = snapshot.batteryPercent, (0...100).contains(percent) else { return "Unknown" }
-        return "\(percent)%"
-    }
 }
 
 /// The CAD remote with a glass pill beside each control: left-column controls get a pill on
@@ -964,6 +954,7 @@ private struct AboutPane: View {
             }
             AboutPermissions(actions: actions)
             Section {
+                LaunchAtLoginRow()
                 SettingsRow(title: "Getting Started") {
                     Button("Open Guide…", action: actions.showOnboarding)
                 }
@@ -980,6 +971,38 @@ private struct AboutPane: View {
                     Link("Releases", destination: Self.repository.appendingPathComponent("releases"))
                 }
             }
+        }
+    }
+}
+
+/// Launching at login is an app preference shared by all device panes.
+/// Registration changes only on an explicit toggle, never on device discovery.
+private struct LaunchAtLoginRow: View {
+    @State private var status = SMAppService.mainApp.status
+    @State private var failed = false
+
+    private func setEnabled(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+            failed = false
+        } catch { failed = true }
+        status = SMAppService.mainApp.status
+        if status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+
+    var body: some View {
+        SettingsRow(title: "Open at Login", subtitle: failed ? "Check VibeBridge in Login Items & Extensions." : nil) {
+            if status == .requiresApproval {
+                Button("Review…") { SMAppService.openSystemSettingsLoginItems() }
+            }
+            Toggle("Open at Login", isOn: Binding(
+                get: { status == .enabled || status == .requiresApproval },
+                set: { setEnabled($0) }
+            )).labelsHidden().toggleStyle(.switch)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            status = SMAppService.mainApp.status
         }
     }
 }
@@ -1081,6 +1104,7 @@ struct HardwareDiagnosticsView: View {
             }
 
             SoundcoreDiagnosticsSection()
+            DJIDiagnosticsSection(mic: .shared)
             if let issues = model.diagnostics.report?.blockingIssues, !issues.isEmpty {
                 Section("Blocking Issues") {
                     ForEach(issues, id: \.self) { Text($0).textSelection(.enabled) }
@@ -1092,60 +1116,44 @@ struct HardwareDiagnosticsView: View {
     }
 }
 
-/// Settings only; all capture timing is latched at the beginning of a hold.
-struct VoiceReleaseBufferSection: View {
-    let device: VoiceInputDevice
-    @AppStorage private var enabled: Bool
-    @AppStorage private var duration: Double
-    init(device: VoiceInputDevice) {
-        self.device = device
-        _enabled = AppStorage(wrappedValue: true, device.enabledKey)
-        _duration = AppStorage(wrappedValue: 1, device.durationKey)
-    }
-    var body: some View {
-        Section {
-            Toggle("Release Buffer", isOn: $enabled)
-                .accessibilityIdentifier("settings.\(device.rawValue).releaseBuffer")
-            SettingsRow(title: "Buffer Time") {
-                HStack {
-                    Slider(value: $duration, in: VoiceReleaseBuffer.range, step: 0.1)
-                        .frame(minWidth: 120, maxWidth: 210)
-                        .accessibilityLabel("Buffer Time")
-                        .accessibilityValue(String(format: "%.1f seconds", duration))
-                        .accessibilityIdentifier("settings.\(device.rawValue).releaseBufferTime")
-                    Text(String(format: "%.1f s", duration))
-                        .monospacedDigit()
-                        .frame(width: 44, alignment: .trailing)
-                }
-                .disabled(!enabled)
-            }
-        }
-        .onAppear { duration = VoiceReleaseBuffer(duration: duration).duration }
-        .onChange(of: enabled) { _, _ in UserDefaults.standard.synchronize() }
-        .onChange(of: duration) { _, _ in UserDefaults.standard.synchronize() }
-    }
-}
-
-/// Soundcore applies gain live. Siri latches its gain at the start of each hold.
-struct VoiceInputGainSection: View {
+/// Keep the two controls in one section so the grouped form has one identity per device.
+struct VoiceInputSection: View {
     let device: VoiceInputDevice
     @AppStorage private var decibels: Double
+    @AppStorage private var enabled: Bool
+    @AppStorage private var duration: Double
 
     init(device: VoiceInputDevice) {
         self.device = device
         _decibels = AppStorage(wrappedValue: 0, VoiceInputGain.key(device))
+        _enabled = AppStorage(wrappedValue: true, device.enabledKey)
+        _duration = AppStorage(wrappedValue: 1, device.durationKey)
+    }
+
+    private var delay: Double {
+        VoiceReleaseBuffer(enabled: enabled, duration: duration).effectiveDuration
+    }
+
+    // The leftmost step disables the delay without losing the saved duration.
+    private var delayBinding: Binding<Double> {
+        Binding(get: { delay }, set: { seconds in
+            if seconds > 0 { duration = VoiceReleaseBuffer(duration: seconds).duration }
+            enabled = seconds > 0
+            if device != .soundcore { SiriBridge.shared.releaseDelayChanged() }
+        })
     }
 
     var body: some View {
         Section {
-            SettingsRow(title: "Input Gain") {
+            VoiceGainRow(deviceID: device.rawValue, decibels: $decibels)
+            SettingsRow(title: "Release Delay") {
                 HStack {
-                    Slider(value: $decibels, in: VoiceInputGain.range, step: 1)
+                    Slider(value: delayBinding, in: 0...VoiceReleaseBuffer.range.upperBound, step: 0.1)
                         .frame(minWidth: 120, maxWidth: 210)
-                        .accessibilityLabel("Input Gain")
-                        .accessibilityValue(String(format: "%.0f decibels", decibels))
-                        .accessibilityIdentifier("settings.\(device.rawValue).inputGain")
-                    Text(decibels == 0 ? "0 dB" : String(format: "+%.0f dB", decibels))
+                        .accessibilityLabel("Release Delay")
+                        .accessibilityValue(delay == 0 ? "Off" : String(format: "%.1f seconds", delay))
+                        .accessibilityIdentifier("settings.\(device.rawValue).releaseDelay")
+                    Text(delay == 0 ? "Off" : String(format: "%.1f s", delay))
                         .monospacedDigit()
                         .frame(width: 56, alignment: .trailing)
                 }
@@ -1154,6 +1162,26 @@ struct VoiceInputGainSection: View {
         .onAppear { decibels = VoiceInputGain(decibels: decibels).decibels }
         .onChange(of: decibels) { _, value in
             if device == .soundcore { SoundcoreManager.shared.updateGain(VoiceInputGain(decibels: value)) }
+        }
+    }
+}
+
+struct VoiceGainRow: View {
+    let deviceID: String
+    @Binding var decibels: Double
+
+    var body: some View {
+        SettingsRow(title: "Input Gain") {
+            HStack {
+                Slider(value: $decibels, in: VoiceInputGain.range, step: 1)
+                    .frame(minWidth: 120, maxWidth: 210)
+                    .accessibilityLabel("Input Gain")
+                    .accessibilityValue(String(format: "%.0f decibels", decibels))
+                    .accessibilityIdentifier("settings.\(deviceID).inputGain")
+                Text(decibels == 0 ? "0 dB" : String(format: "+%.0f dB", decibels))
+                    .monospacedDigit()
+                    .frame(width: 56, alignment: .trailing)
+            }
         }
     }
 }

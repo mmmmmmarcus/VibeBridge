@@ -52,10 +52,17 @@ final class RemoteBatteryReader: NSObject,
     private var pendingCompletion: (@MainActor (Int?) -> Void)?
     private var timeoutTimer: Timer?
 
-    /// Reads a battery percentage and always calls `completion` on the main thread.
-    /// Starting a new read cancels and completes any older read with `nil`.
-    func readBatteryPercent(completion: @escaping @MainActor (Int?) -> Void) {
-        cancelCurrentRequest(deliverCompletion: true)
+    private let remote: ConnectedRemote
+    private var lastRefresh: Date?
+
+    init(remote: ConnectedRemote) {
+        self.remote = remote
+        super.init()
+    }
+
+    func refresh(completion: @escaping @MainActor (Int?) -> Void) {
+        guard activeRequestID == nil else { return }
+        if let lastRefresh, Date().timeIntervalSince(lastRefresh) < 300 { return }
         let requestID = UUID()
         activeRequestID = requestID
         pendingCompletion = completion
@@ -143,7 +150,7 @@ final class RemoteBatteryReader: NSObject,
 
         if !timedOut,
            terminationStatus == 0,
-           let percent = Self.batteryPercent(fromSystemProfilerJSON: data) {
+           let percent = Self.batteryPercent(fromSystemProfilerJSON: data, address: remote.id) {
             rmDebug("🔋 Siri Remote battery read via system_profiler: \(percent)%")
             finish(percent, requestID: requestID)
             return
@@ -159,6 +166,9 @@ final class RemoteBatteryReader: NSObject,
 
     private func readCoreBluetoothBatteryPercent(requestID: UUID) {
         guard activeRequestID == requestID, pendingCompletion != nil else { return }
+        // CoreBluetooth does not expose the Bluetooth address. Only use a unique
+        // paired name, and never scan for or wake a disconnected remote.
+        guard remote.uniqueName else { finish(nil, requestID: requestID); return }
 
         timeoutTimer?.invalidate()
         timeoutTimer = Timer.scheduledTimer(withTimeInterval: bluetoothTimeout, repeats: false) { [weak self] _ in
@@ -206,34 +216,16 @@ final class RemoteBatteryReader: NSObject,
         guard let centralManager, pendingCompletion != nil, activePeripheral == nil else { return }
 
         let connected = centralManager.retrieveConnectedPeripherals(withServices: [batteryServiceUUID])
-        if let remote = connected.first(where: { Self.isRemoteName($0.name ?? "") }) {
-            connectOrDiscover(remote)
+        let matches = connected.filter { $0.name == remote.name }
+        guard matches.count == 1, let peripheral = matches.first else {
+            if let requestID = activeRequestID { finish(nil, requestID: requestID) }
             return
         }
-
-        guard !centralManager.isScanning else { return }
-        centralManager.scanForPeripherals(
-            withServices: [batteryServiceUUID],
-            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
-        )
-    }
-
-    func centralManager(
-        _ central: CBCentralManager,
-        didDiscover peripheral: CBPeripheral,
-        advertisementData: [String: Any],
-        rssi RSSI: NSNumber
-    ) {
-        guard pendingCompletion != nil else { return }
-        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        guard Self.isRemoteName(peripheral.name ?? advertisedName ?? "") else { return }
-        central.stopScan()
         connectOrDiscover(peripheral)
     }
 
     private func connectOrDiscover(_ peripheral: CBPeripheral) {
         guard let centralManager, pendingCompletion != nil else { return }
-        centralManager.stopScan()
         activePeripheral = peripheral
         peripheral.delegate = self
 
@@ -315,6 +307,7 @@ final class RemoteBatteryReader: NSObject,
 
     private func finish(_ percent: Int?, requestID: UUID) {
         guard activeRequestID == requestID else { return }
+        lastRefresh = Date()
         let completion = pendingCompletion
         cancelCurrentRequest(deliverCompletion: false)
         completion?(percent)
@@ -329,7 +322,6 @@ final class RemoteBatteryReader: NSObject,
         }
         profilerProcess = nil
 
-        centralManager?.stopScan()
         if let activePeripheral {
             activePeripheral.delegate = nil
             if activePeripheral.state != .disconnected {
@@ -344,54 +336,20 @@ final class RemoteBatteryReader: NSObject,
         completion?(nil)
     }
 
-    /// Internal parser entry point for tests and the profiler process result.
-    nonisolated static func batteryPercent(fromSystemProfilerJSON data: Data) -> Int? {
-        guard let object = try? JSONSerialization.jsonObject(with: data, options: []) else {
-            return nil
-        }
-        return batteryPercent(fromSystemProfilerObject: object)
-    }
-
-    /// Internal object-level parser entry point for focused fixtures in tests.
-    nonisolated static func batteryPercent(fromSystemProfilerObject object: Any) -> Int? {
-        findRemoteBatteryPercent(in: object)
-    }
-
-    private nonisolated static func findRemoteBatteryPercent(in object: Any, inRemoteContext: Bool = false) -> Int? {
-        if let array = object as? [Any] {
-            for value in array {
-                if let percent = findRemoteBatteryPercent(in: value, inRemoteContext: inRemoteContext) {
-                    return percent
+    nonisolated static func batteryPercent(fromSystemProfilerJSON data: Data, address: String) -> Int? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let controllers = object["SPBluetoothDataType"] as? [[String: Any]] else { return nil }
+        for controller in controllers {
+            guard let devices = controller["device_connected"] as? [[String: [String: Any]]] else { continue }
+            for device in devices {
+                for info in device.values {
+                    guard let value = info["device_address"] as? String,
+                          RemoteInterfaceRecovery.bluetoothAddress(value) == address else { continue }
+                    return batteryPercent(in: info)
                 }
-            }
-            return nil
-        }
-
-        guard let dictionary = object as? [String: Any] else { return nil }
-        let remoteContext = inRemoteContext
-            || dictionary.keys.contains(where: isRemoteName)
-            || dictionary.values.contains { value in
-                guard let string = value as? String else { return false }
-                return isRemoteName(string)
-            }
-        if remoteContext, let percent = batteryPercent(in: dictionary) {
-            return percent
-        }
-
-        for (key, value) in dictionary {
-            if let percent = findRemoteBatteryPercent(in: value, inRemoteContext: remoteContext || isRemoteName(key)) {
-                return percent
             }
         }
         return nil
-    }
-
-    private nonisolated static func isRemoteName(_ value: String) -> Bool {
-        let lowercased = value.lowercased()
-        return lowercased.contains("siri remote")
-            || lowercased.contains("apple tv remote")
-            || lowercased.contains(" remote")
-            || lowercased.hasSuffix("remote")
     }
 
     private nonisolated static func batteryPercent(in dictionary: [String: Any]) -> Int? {

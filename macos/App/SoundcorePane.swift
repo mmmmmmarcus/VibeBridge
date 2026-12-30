@@ -5,14 +5,10 @@ struct SoundcorePane: View {
     @ObservedObject private var microphone = SoundcoreManager.shared
     var body: some View {
         SettingsPane(title: "Soundcore Work") {
-            Section {
-                SettingsRow(title: "Connection", statusDot: microphone.ready ? .green : .gray) {
-                    Text(microphone.ready ? "Connected" : microphone.status).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-                }
-                if let info = microphone.info {
-                    if let battery = info.battery { LabeledContent("Battery", value: "\(battery)%") }
-                    if let battery = info.caseBattery { LabeledContent("Case Battery", value: "\(battery)%") }
-                }
+            DeviceConnectionSection(
+                connected: microphone.ready, status: microphone.status,
+                battery: microphone.info?.battery, caseBattery: microphone.info?.caseBattery
+            ) {
                 if microphone.ready || microphone.connecting {
                     Button("Disconnect") { microphone.disconnect() }
                 } else {
@@ -30,7 +26,7 @@ struct SoundcorePane: View {
             if !microphone.ready, !microphone.connecting, let error = microphone.connectionError {
                 Section { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             }
-            VoiceInputGainSection(device: .soundcore)
+            VoiceInputSection(device: .soundcore)
         }
     }
 }

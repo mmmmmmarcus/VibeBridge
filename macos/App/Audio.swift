@@ -78,17 +78,32 @@ final class SoundcoreAudioSource: @unchecked Sendable {
 struct LivePCM {
     static let packet = 320
     private var samples: [Float]
+    private let liveCapacity: Int
+    private var limit: Int
     init(capacity: Int = 8 * packet) {
         precondition(capacity > 0)
+        liveCapacity = capacity
+        limit = capacity
         samples = Array(repeating: 0, count: capacity)
     }
     private var head = 0
     private(set) var count = 0
 
+    // A final BLE burst must not evict the end of a sentence. Grow only on
+    // the producer side and preserve any wrapped samples in playback order.
+    mutating func reserveTail(_ extraSamples: Int) {
+        limit = liveCapacity + extraSamples
+        guard limit > samples.count else { return }
+        var expanded = [Float](repeating: 0, count: limit)
+        for i in 0..<count { expanded[i] = samples[(head + i) % samples.count] }
+        samples = expanded
+        head = 0
+    }
+
     mutating func append(_ input: [Float]) {
         for sample in input {
             samples[(head + count) % samples.count] = sample
-            if count == samples.count { head = (head + 1) % samples.count }
+            if count >= limit { head = (head + 1) % samples.count }
             else { count += 1 }
         }
     }
@@ -114,17 +129,31 @@ final class VirtualMicrophone {
         var failed = false
     }
     private let stream: OSAllocatedUnfairLock<State>
+    private let sampleRate: Double
     // Include the three 20 ms buffers already submitted to Core Audio.
-    var queuedSeconds: Double { stream.withLock { Double($0.pcm.count) / 48_000 + 0.06 } }
-    var failed: Bool { stream.withLock { $0.failed } }
+    var queuedSeconds: Double { stream.withLock { Double($0.pcm.count) / sampleRate + 0.06 } }
+    nonisolated var failed: Bool { stream.withLock { $0.failed } }
 
     let device: AudioRoute
 
-    init(device: AudioRoute, siri: Bool = false) throws {
+    enum Source {
+        case soundcore, siri
+        var rate: Int { self == .soundcore ? 16_000 : 48_000 }
+        var capacity: Int {
+            let packet = rate / 50
+            switch self {
+            case .soundcore: return packet * 8
+            case .siri: return packet * 100
+            }
+        }
+    }
+
+    init(device: AudioRoute, source: Source = .soundcore) throws {
         self.device = device
-        let rate = siri ? 48_000 : 16_000
+        let rate = source.rate
+        sampleRate = Double(rate)
         let packetSize = rate / 50
-        stream = OSAllocatedUnfairLock(initialState: State(pcm: LivePCM(capacity: packetSize * (siri ? 100 : 8))))
+        stream = OSAllocatedUnfairLock(initialState: State(pcm: LivePCM(capacity: source.capacity)))
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1) else {
             throw SoundcoreProtocol.Failure.decode
         }
@@ -173,9 +202,13 @@ final class VirtualMicrophone {
         }
     }
 
-    func append(_ samples: [Float]) {
-        guard queue != nil else { return }
-        stream.withLock { $0.pcm.append(samples) }
+    func reserveTail(seconds: TimeInterval) {
+        let extra = Int((seconds * sampleRate).rounded())
+        stream.withLock { $0.pcm.reserveTail(extra) }
+    }
+
+    nonisolated func append(_ samples: [Float]) {
+        stream.withLock { if !$0.stopping { $0.pcm.append(samples) } }
     }
 
     func stop() {

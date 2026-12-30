@@ -177,8 +177,7 @@ final class ButtonProfileTests: XCTestCase {
         var set = ButtonProfileSet.defaults()
         set.add(bundleID: figma, name: "Figma")
         set.set(.undo, for: "power", generation: .aluminumClickpad, profile: figma)
-        let snapshot = RemoteSettingsSnapshot(connected: true, batteryPercent: 50,
-                                              siriAction: set.siriAction(profile: figma), generation: .aluminumClickpad,
+        let snapshot = RemoteSettingsSnapshot(siriAction: set.siriAction(profile: figma), generation: .aluminumClickpad,
                                               buttonOverrides: set.overrides(profile: figma, generation: .aluminumClickpad),
                                               profiles: set, editingProfileID: figma)
         XCTAssertFalse(snapshot.isAtDefaults)

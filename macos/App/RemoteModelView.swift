@@ -16,7 +16,7 @@ enum RemoteModelScene {
     static let previewHeight: CGFloat = 320
     /// A pill column beside the CAD, wide enough for the longest one-line function name.
     /// Text does not scale with the preview, so this stays fixed. The whole preview
-    /// (2 × 166 + 128 = 460) must fit the 720-point window's Form section, about 470 points
+    /// (2 × 166 + 128 = 460) must fit the settings pane’s Form section, about 470 points
     /// wide; anything wider overflows and clips the sidebar and the pane's right edge.
     static let calloutColumnWidth: CGFloat = 166
     /// The gutter the CAD renders into, between the two callout columns. It scales with

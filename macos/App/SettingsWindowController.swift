@@ -20,13 +20,11 @@ enum SettingsAssets {
 /// Presentation values only. The menu manager remains the owner of mappings and live
 /// connection state, so opening a window never creates a second Bluetooth/HID session.
 struct RemoteSettingsSnapshot: Equatable, Sendable {
-    var connected: Bool
-    var batteryPercent: Int?
+    var remotes: [ConnectedRemote] = []
+    var batteries: [String: Int] = [:]
     var siriAction: ButtonAction
     var generation: RemoteGeneration = .unknown
     var idleTimeout: RemoteIdleTimeout = .defaultValue
-    /// The remote's Bluetooth name, shown under the Status section's Bluetooth row.
-    var remoteName: String? = nil
     /// The user's per-button choices for `generation`, keyed by `RemoteButtonMapping.overrideKey`.
     var buttonOverrides: [String: ButtonAction] = [:]
     /// Every profile, and the one Settings is editing. `siriAction` and `buttonOverrides`
@@ -50,14 +48,6 @@ struct RemoteSettingsSnapshot: Equatable, Sendable {
     func action(for button: String) -> ButtonAction {
         RemoteButtonMapping.action(button: button, generation: generation, siriAction: siriAction,
                                    overrides: buttonOverrides)
-    }
-
-    var connectionText: String {
-        guard connected else { return "DISCONNECTED" }
-        guard let batteryPercent, (0...100).contains(batteryPercent) else {
-            return "CONNECTED — BATTERY UNKNOWN"
-        }
-        return "CONNECTED \(batteryPercent)%"
     }
 }
 
@@ -280,6 +270,7 @@ struct SettingsActions {
     /// Registers the helper, or opens Login Items when it is already waiting for approval.
     var setUpHelper: () -> Void = {}
     var installDriver: () -> Void = {}
+    var disconnectRemote: (ConnectedRemote) -> Void = { _ in }
     /// A pill's choice for a non-Siri button on the remote family Settings shows.
     var setButtonAction: (String, ButtonAction) -> Void = { _, _ in }
     /// An app profile's "Same as General" for one pill ("siri" or a button key).
@@ -298,9 +289,9 @@ struct SettingsActions {
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     // Legacy raw values remain readable; only current tabs appear in the sidebar.
-    case remote, remoteGlass, device, soundcore, about
+    case remote, remoteGlass, device, soundcore, dji, about
     var id: String { rawValue }
-    static let deviceTabs: [SettingsTab] = [.remoteGlass, .remote, .soundcore]
+    static let deviceTabs: [SettingsTab] = [.remoteGlass, .remote, .soundcore, .dji]
     static let appTabs: [SettingsTab] = [.about]
     static let allCases = deviceTabs + appTabs
 
@@ -316,14 +307,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .remote, .device: return "Siri Remote · Aluminum"
         case .remoteGlass: return "Siri Remote · Glass"
         case .soundcore: return "Soundcore Work"
+        case .dji: return "DJI Mic Mini"
         case .about: return "About"
-        }
-    }
-    var sidebarTitle: String {
-        switch self {
-        case .remote, .device: return "Siri Remote\nAluminum"
-        case .remoteGlass: return "Siri Remote\nGlass"
-        default: return title
         }
     }
     var systemImage: String {
@@ -331,6 +316,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .remote, .device: return "appletvremote.gen2"
         case .remoteGlass: return "appletvremote.gen1"
         case .soundcore: return "mic"
+        case .dji: return "mic.square"
         case .about: return "info.circle"
         }
     }
@@ -357,14 +343,10 @@ final class RemoteSettingsModel: ObservableObject {
     }
 }
 
-/// Retained after closing: repeated menu clicks bring the same window forward. The
-/// layout follows Spotter's Settings (and System Settings): a fixed 720 x 550 window with
-/// a transparent title bar, a 190-point sidebar and grouped-Form panes.
+/// Keep the grouped form at its original width as the device sidebar changes.
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    static let size = NSSize(width: 720, height: 550)
-    /// A new key per width: `setFrameUsingName` restores the saved frame after
-    /// `setContentSize`, so reusing the old name would bring the wider window back.
+    static let size = NSSize(width: SettingsMetrics.sidebarWidth + 530, height: 550)
     private static let frameName = "VibeBridge.Settings.Compact"
     let model: RemoteSettingsModel
     private var diagnosticsWindow: DiagnosticsWindowController?
@@ -406,8 +388,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         // Keep the requested size instead of the SwiftUI fitting size; panes fill the frame.
         hosting.sizingOptions = []
         window.contentView = hosting
+        // Keep the saved position without restoring a narrower legacy window.
+        let restored = window.setFrameUsingName(Self.frameName)
         window.setContentSize(Self.size)
-        if !window.setFrameUsingName(Self.frameName) { window.center() }
+        if !restored { window.center() }
         window.setFrameAutosaveName(Self.frameName)
         update(snapshot)
     }
@@ -438,6 +422,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        DJIMic.shared.closePane()
         // Keep the Dock entry while minimized so it can restore Settings, but return
         // to menu-bar-only operation when the retained settings window is closed.
         restoreAccessoryPolicy(closing: window)

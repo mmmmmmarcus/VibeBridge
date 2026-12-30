@@ -14,6 +14,24 @@ enum SoundcoreRouting {
     }
 }
 
+/// A device pause can arrive ahead of the last packets of the current transfer.
+/// A second pause never extends the deadline. A resume starts a new window.
+struct SoundcoreRelease {
+    private(set) var deadline: TimeInterval?
+    var paused: Bool { deadline != nil }
+
+    mutating func pause(at now: TimeInterval, delay: VoiceReleaseBuffer) {
+        if !paused { deadline = now + delay.effectiveDuration }
+    }
+
+    mutating func resume() { deadline = nil }
+
+    func acceptsAudio(at now: TimeInterval) -> Bool {
+        guard let deadline else { return true }
+        return now < deadline
+    }
+}
+
 /// One connection owner for Soundcore Work. CoreBluetooth and all transport state live
 /// on the main actor; view construction never requests Bluetooth or starts a microphone.
 @MainActor
@@ -34,7 +52,8 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
     @Published private(set) var ready = false
     @Published private(set) var info: SoundcoreProtocol.DeviceInfo?
     private var systemInput: VirtualMicrophone?
-    private var pausedByDevice = false
+    private var release = SoundcoreRelease()
+    private var releaseTask: Task<Void, Never>?
     @Published private(set) var frameCount = 0
     @Published private(set) var connectionError: String?
     @Published private(set) var audioError: String?
@@ -230,7 +249,9 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         systemInput?.stop()
         systemInput = nil
         capture = nil
-        pausedByDevice = false
+        releaseTask?.cancel()
+        releaseTask = nil
+        release.resume()
         frameCount = 0
         audioID = nil
         headReady = false
@@ -393,11 +414,13 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
             guard packet.succeeded, let parsed = SoundcoreProtocol.DeviceInfo(p) else { throw SoundcoreProtocol.Failure.invalidHead }
             info = parsed
             if parsed.recording == true {
-                pausedByDevice = false
                 devicePaused = false
                 preparedCapture.invalidate()
-            } else if parsed.recording == false, capture == nil {
+                resumeFromDevice()
+            } else if parsed.recording == false {
                 devicePaused = true
+                // The initial handshake may report idle before our start request.
+                if headReady { pauseFromDevice() }
             }
             updateReady()
         case (1, 3):
@@ -409,6 +432,7 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
             try crypto.handshake(p)
             updateReady()
         case (0x1A, 6):
+            guard !release.paused else { return }
             preparedCapture.invalidate()
             devicePaused = false
             guard capture != nil, !preparingAudio, p.count >= 4 else { return }
@@ -416,8 +440,8 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         case (0x18, 0x82):
             preparedCapture.invalidate()
             devicePaused = packet.succeeded && (p.first == 0 || p.first == 2)
-            if capture == nil, pausedByDevice, packet.succeeded, p.first == 1 {
-                pausedByDevice = false
+            if release.paused, packet.succeeded, p.first == 1 {
+                resumeFromDevice()
                 synchronizeRoute()
                 return
             }
@@ -428,10 +452,7 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
             }
             guard capture != nil, let state = p.first else { return }
             if state == 1, audioID == nil { send(0x1B, 0x0E, [0, 0]) }
-            else if state == 0 || state == 2 {
-                pausedByDevice = true
-                clearAudio()
-            }
+            else if state == 0 || state == 2 { pauseFromDevice() }
             else if state == 255 { throw SoundcoreProtocol.Failure.invalidHead }
         case (0x1B, 0x0E), (0x1A, 0x0E):
             if var idle = idleBaseline {
@@ -496,7 +517,8 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
                 preparedCapture.invalidate()
                 if capture == nil { return }
             }
-            guard let capture, headReady else { return }
+            guard let capture, headReady,
+                  release.acceptsAudio(at: ProcessInfo.processInfo.systemUptime) else { return }
             for slice in try SoundcoreProtocol.Slice.parse(p) {
                 guard try liveWindow.accepts(slice.sequence) else { continue }
                 lastAudio = Date()
@@ -542,7 +564,9 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
     func synchronizeRoute() {
         let available = ready && !recoveringAudio && !shuttingDown
         let preferred = available ? AudioRoute.current() : nil
-        switch SoundcoreRouting.action(ready: available, paused: pausedByDevice,
+        // During a release keep only the existing route, never open another input.
+        if releaseTask != nil, preferred != nil, preferred == systemInput?.device { return }
+        switch SoundcoreRouting.action(ready: available, paused: release.paused,
                                        preferred: preferred, active: systemInput?.device) {
         case .idle: return
         case .stop: stopStream()
@@ -596,7 +620,7 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, self.session == token, self.capture != nil else { return }
-                if Date().timeIntervalSince(self.lastAudio) > 8 {
+                if !self.release.paused, Date().timeIntervalSince(self.lastAudio) > 8 {
                     self.failAudio("Soundcore stopped sending audio. Reconnecting; please repeat your last phrase.")
                     return
                 }
@@ -644,13 +668,47 @@ final class SoundcoreManager: NSObject, ObservableObject, @preconcurrency CBCent
         send(0x1A, 7, SoundcoreProtocol.littleEndian(0) + SoundcoreProtocol.littleEndian(id) + [0])
     }
 
+    private func pauseFromDevice() {
+        guard capture != nil, !release.paused else { return }
+        let delay = VoiceReleaseBuffer.load(.soundcore)
+        release.pause(at: ProcessInfo.processInfo.systemUptime, delay: delay)
+        guard delay.enabled, headReady else { clearAudio(); return }
+        systemInput?.reserveTail(seconds: delay.effectiveDuration)
+        let token = session
+        status = "Finishing audio…"
+        releaseTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay.effectiveDuration))
+            guard !Task.isCancelled, self?.session == token else { return }
+            // Stop accepting packets at the deadline, then let Core Audio play
+            // the accepted samples before disposing of the queue.
+            let queued = self?.systemInput?.queuedSeconds ?? 0
+            try? await Task.sleep(for: .seconds(queued))
+            guard !Task.isCancelled, self?.session == token else { return }
+            self?.clearAudio()
+        }
+    }
+
+    private func resumeFromDevice() {
+        guard release.paused else { return }
+        releaseTask?.cancel()
+        releaseTask = nil
+        release.resume()
+        guard capture != nil else { return }
+        guard headReady else { clearAudio(); return }
+        systemInput?.reserveTail(seconds: 0)
+        lastAudio = Date()
+        status = "Streaming"
+    }
+
     private func stopStream() {
         guard capture != nil else { return }
-        if !preparingAudio { send(0x18, 0x82, [2]) }
+        if !preparingAudio, !release.paused { send(0x18, 0x82, [2]) }
         clearAudio()
     }
 
     private func clearAudio() {
+        releaseTask?.cancel()
+        releaseTask = nil
         preparingAudio = false
         audioTimeout?.cancel()
         systemInput?.stop()

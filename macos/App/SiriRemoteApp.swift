@@ -103,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var bluetoothConnectionEdges = BluetoothConnectionEdges()
     private var initialBluetoothConnections: Set<String> = []
     private var initialBluetoothConnectionTimer: Timer?
-    private var pendingIdleDisconnects: Set<String> = []
+    private var pendingRemoteDisconnects: Set<String> = []
     private var connectedRemoteAddresses: Set<String> = []
     private var pendingBridgeRecovery: UUID?
     private let remoteConnectionRecoveryProbe = RemoteConnectionRecoveryProbe()
@@ -120,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Run as menu bar app (no dock icon)
         NSApp.setActivationPolicy(.accessory)
         SoundcoreManager.shared.start()
+        DJIMic.shared.start()
 
         // Create menu bar item
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -139,10 +140,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         // Which Siri Remote family is attached decides the button profile and the microphone
         // path, and it is only knowable once its HID interfaces are open.
-        remoteInputHandler?.onConnectedFamiliesChanged = { [weak self] families in
-            guard let self, !self.didCleanUp else { return }
-            self.menuBarManager.updateConnectedFamilies(families)
-            self.refreshRemoteConnections()
+        remoteInputHandler?.onRemoteInterfacesChanged = { [weak self] in
+            self?.refreshRemoteConnections()
+        }
+        menuBarManager.disconnectRemote = { [weak self] remote in
+            guard let self, !self.didCleanUp, self.bluetoothAccessManager.state == .allowed,
+                  self.connectedRemoteAddresses.contains(remote.id),
+                  let input = self.remoteInputHandler,
+                  input.deviceGenerations[remote.deviceKey] == remote.generation else { return }
+            input.disconnectRemote(deviceKey: remote.deviceKey)
         }
         remoteInputHandler?.onGenerationChanged = { [weak self] generation in
             self?.menuBarManager.updateRemoteGeneration(generation)
@@ -150,8 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         remoteInputHandler?.onRemoteNameChanged = { [weak self] name in
             self?.menuBarManager.updateRemoteName(name)
         }
-        remoteInputHandler?.onRemoteIdleDisconnectRequested = { [weak self] deviceKey in
-            self?.disconnectIdleRemote(deviceKey: deviceKey)
+        remoteInputHandler?.onRemoteDisconnectRequested = { [weak self] deviceKey in
+            self?.disconnectRemote(deviceKey: deviceKey)
         }
 
         // Start remote detection
@@ -331,6 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard bluetoothAccessManager.state == .allowed else {
             remoteConnectionRecoveryProbe.invalidate()
             connectedRemoteAddresses.removeAll()
+            menuBarManager.updateConnectedRemotes([])
             microphoneBridgeManager.disconnected()
             return
         }
@@ -340,11 +347,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let connected = Set(devices.filter(\.connected).map(\.address))
             self.remoteDetector?.recoverMissingInterfaces(
                 opened: input.openedInterfaceIDs, connectedAddresses: connected,
-                disconnectingAddresses: self.pendingIdleDisconnects
+                disconnectingAddresses: self.pendingRemoteDisconnects
             )
             let remotes = SiriRemoteConnection(paired: devices, hidKeys: input.wirelessRemoteKeys,
-                                               disconnecting: self.pendingIdleDisconnects)
+                                               disconnecting: self.pendingRemoteDisconnects)
             self.connectedRemoteAddresses = remotes.addresses
+            self.menuBarManager.updateConnectedRemotes(ConnectedRemote.resolve(
+                paired: devices, generations: input.deviceGenerations, connected: remotes.addresses
+            ))
             let restart = self.pendingBridgeRecovery != nil &&
                 self.pendingBridgeRecovery == self.microphoneBridgeManager.activeSession
             self.pendingBridgeRecovery = nil
@@ -355,8 +365,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Drop the last link immediately, even if a Bluetooth query is still in flight.
     private func removeRemoteLink(_ address: String?) {
         guard let address, let key = RemoteInterfaceRecovery.bluetoothAddress(address),
-              connectedRemoteAddresses.remove(key) != nil, connectedRemoteAddresses.isEmpty else { return }
-        microphoneBridgeManager.disconnected()
+              connectedRemoteAddresses.remove(key) != nil else { return }
+        menuBarManager.removeRemote(address: key)
+        if connectedRemoteAddresses.isEmpty { microphoneBridgeManager.disconnected() }
     }
 
     /// PacketLogger can remain alive while its local HCI capture session silently stops
@@ -495,44 +506,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The HID descriptor exposes the physical remote's Bluetooth address as its serial. Close
-    /// only that paired device after its idle timer expires; if lookup fails, HID
+    /// only that paired device on request or idle timeout. If lookup fails, HID
     /// keepalive has already stopped and the remote can still enter its normal firmware sleep.
-    private func disconnectIdleRemote(deviceKey: String) {
+    private func disconnectRemote(deviceKey: String) {
         guard !didCleanUp else { return }
         remoteConnectionRecoveryProbe.invalidate()
-        pendingIdleDisconnects.insert(deviceKey)
+        guard pendingRemoteDisconnects.insert(deviceKey).inserted else { return }
+        let connected = remoteInputHandler?.isConnected == true
+        menuBarManager.updateBluetoothConnectionStatus(connected: connected)
+        menuBarManager.updateRemoteInputState(connected ? .ready : .waitingForRemote)
         removeRemoteLink(deviceKey)
         // CoreBluetooth cancellation completes asynchronously. Give it a short head start so
         // IOBluetooth does not close and immediately reopen a link that still has a GATT client.
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.closeIdleBluetoothConnection(deviceKey: deviceKey)
+                self?.closeRemoteBluetoothConnection(deviceKey: deviceKey)
             }
         }
     }
 
-    private func closeIdleBluetoothConnection(deviceKey: String) {
-        defer { pendingIdleDisconnects.remove(deviceKey) }
+    private func closeRemoteBluetoothConnection(deviceKey: String) {
+        defer { pendingRemoteDisconnects.remove(deviceKey) }
         guard !didCleanUp, bluetoothAccessManager.state == .allowed else { return }
         remoteConnectionRecoveryProbe.invalidate()
-        let normalizedKey = deviceKey.lowercased().filter(\.isHexDigit)
+        guard let normalizedKey = RemoteInterfaceRecovery.bluetoothAddress(deviceKey) else { return }
         let pairedDevices = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         guard let device = pairedDevices.first(where: {
-            $0.addressString?.lowercased().filter(\.isHexDigit) == normalizedKey
+            $0.addressString.flatMap(RemoteInterfaceRecovery.bluetoothAddress) == normalizedKey
         }) else {
-            rmDebug("⚠️ Remote idle disconnect could not match Bluetooth address \(deviceKey)")
+            rmDebug("⚠️ Remote disconnect could not match Bluetooth address \(deviceKey)")
             return
         }
         guard device.isConnected() else {
-            rmDebug("📡 Remote idle disconnect skipped; remote is already disconnected")
+            rmDebug("📡 Remote disconnect skipped; remote is already disconnected")
             return
         }
         let result = device.closeConnection()
         if result == kIOReturnSuccess {
-            rmDebug("📡 Remote disconnected after configured idle timeout")
+            rmDebug("📡 Remote disconnected")
         } else {
+            refreshRemoteConnections()
             rmDebug(String(
-                format: "⚠️ Remote idle disconnect failed (IOReturn=0x%X)",
+                format: "⚠️ Remote disconnect failed (IOReturn=0x%X)",
                 result
             ))
         }
@@ -559,6 +574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard menuBarManager != nil else { return }
         refreshPermissionStates()
         refreshRemoteConnections()
+        DJIMic.shared.refresh()
         // Return from Installer or Login Items without waiting for the health timer.
         menuBarManager.refresh()
     }
@@ -587,6 +603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didCleanUp = true
         remoteConnectionRecoveryProbe.invalidate()
         microphoneBridgeManager?.onSetupChanged = nil
+        DJIMic.shared.stop()
         SoundcoreManager.shared.shutdown()
 
         if let bridgeWakeObserver {

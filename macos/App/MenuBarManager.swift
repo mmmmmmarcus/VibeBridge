@@ -213,7 +213,6 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var onboardingWindowController: OnboardingWindowController?
     private let microphoneBridgeManager: SiriBridge
-    private let remoteBatteryReader = RemoteBatteryReader()
     /// General plus the per-app profiles; see `ButtonProfileSet`. Siri and the pills' choices
     /// live here, per remote family because the two layouts differ.
     private var profiles = ButtonProfileStore.load()
@@ -224,7 +223,8 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     private var remoteConnected = false
     private var remoteGeneration: RemoteGeneration = .unknown
     private var editingGeneration: RemoteGeneration = .aluminumClickpad
-    private var connectedFamilies: [RemoteGeneration: String] = [:]
+    private var connectedRemotes: [ConnectedRemote] = []
+    var disconnectRemote: ((ConnectedRemote) -> Void)?
     private var soundcoreObserver: AnyCancellable?
     /// The remote's own Bluetooth name, shown under the connection state. nil falls back to
     /// the hardware family, which is all we know before any interface opens.
@@ -238,10 +238,13 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     private var statusRefreshHandler: (() -> Void)?
     private var remoteIdleTimeoutHandler: ((RemoteIdleTimeout) -> Void)?
     private var remoteIdleTimeout = RemoteIdleTimeout.load()
-    private var remoteBatteryPercent: Int?
-    private var batteryRefreshInFlight = false
-    private var lastBatteryRefreshAt: Date?
-    private let batteryRefreshInterval: TimeInterval = 300
+    private var batteryReaders: [String: RemoteBatteryReader] = [:]
+    private var batteries: [String: Int] = [:]
+    private var remoteBatteryPercent: Int? {
+        let matches = connectedRemotes.filter { $0.generation == remoteGeneration }
+        guard matches.count == 1, let remote = matches.first else { return nil }
+        return batteries[remote.id]
+    }
     private var bridgeObserver: AnyCancellable?
 
     init(statusItem: NSStatusItem, microphoneBridgeManager: SiriBridge) {
@@ -348,12 +351,11 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         let generation = editingGeneration
         let id = editingProfileID
         return RemoteSettingsSnapshot(
-            connected: connectedFamilies[generation] != nil || (remoteConnected && generation == remoteGeneration),
-            batteryPercent: generation == remoteGeneration ? remoteBatteryPercent : nil,
+            remotes: connectedRemotes.filter { $0.generation == generation },
+            batteries: batteries,
             siriAction: profiles.siriAction(profile: id, generation: generation),
             generation: generation,
             idleTimeout: remoteIdleTimeout,
-            remoteName: connectedFamilies[generation] ?? (generation == remoteGeneration ? remoteName : nil),
             buttonOverrides: profiles.overrides(profile: id, generation: generation),
             profiles: profiles,
             editingProfileID: id
@@ -384,7 +386,15 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         onboardingWindowController?.show()
     }
 
-    @objc func showSettings() {
+    @objc private func showDJI() {
+        openSettings(tab: .dji)
+    }
+
+    @objc private func pauseDJI() { DJIMic.shared.paused.toggle() }
+
+    @objc func showSettings() { openSettings(tab: nil) }
+
+    private func openSettings(tab: SettingsTab?) {
         rmDebug("⚙️ Settings window requested")
         statusRefreshHandler?()
         refreshRemoteBattery()
@@ -404,6 +414,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
                     requestBluetoothAccess: { [weak self] in self?.requestBluetoothAccessHandler?() },
                     setUpHelper: { [weak self] in self?.setUpPrivilegedHelper() },
                     installDriver: { AudioRoute.openInstaller() },
+                    disconnectRemote: { [weak self] remote in self?.disconnectRemote?(remote) },
                     setButtonAction: { [weak self] button, action in self?.setButtonAction(action, for: button) },
                     followGeneral: { [weak self] button in self?.followGeneral(button) },
                     selectProfile: { [weak self] id in self?.selectProfile(id) },
@@ -420,7 +431,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         settingsWindowController?.update(settingsSnapshot)
         publishDiagnostics()
         onboardingWindowController?.update(access: onboardingAccess)
-        settingsWindowController?.show()
+        settingsWindowController?.show(tab: tab)
     }
 
     /// A double-height banner row: an SF Symbol glyph, a bold label, and an optional
@@ -609,7 +620,18 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         if SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting {
             menu.addItem(makeDeviceStatusItem(soundcore: true))
         }
-        if showRemote || SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting {
+        let dji = DJIMic.shared
+        if dji.hasListened {
+            let item = NSMenuItem(title: "DJI Mic Mini · " + dji.status, action: nil, keyEquivalent: "")
+            let controls = NSMenu()
+            let settings = controls.addItem(withTitle: "DJI Mic Mini Settings…", action: #selector(showDJI), keyEquivalent: "")
+            settings.target = self
+            let pause = controls.addItem(withTitle: dji.paused ? "Resume Listening" : "Pause Listening", action: #selector(pauseDJI), keyEquivalent: "")
+            pause.target = self
+            item.submenu = controls
+            menu.addItem(item)
+        }
+        if showRemote || SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting || dji.hasListened {
             menu.addItem(.separator())
         }
 
@@ -725,11 +747,20 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         let state = microphoneBridgeManager.diagnostics(remote: remoteName)
         let text = ["VibeBridge", "Helper: " + state.helper, "Bridge: " + microphoneBridgeManager.status,
                     "Virtual input: " + (state.report?.outputDevice ?? "Missing"),
-                    "Soundcore Work: " + SoundcoreManager.shared.status].joined(separator: "\n")
+                    "Soundcore Work: " + SoundcoreManager.shared.status,
+                    DJIMic.shared.diagnosticSummary].joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
     private func openAppLog() { NSWorkspace.shared.open(URL(fileURLWithPath: VibeBridgeLogPath)) }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu === self.menu { DJIMic.shared.menuVisible = true }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if menu === self.menu { DJIMic.shared.menuVisible = false }
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === self.menu else { return }
@@ -780,18 +811,8 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     }
 
     func updateBluetoothConnectionStatus(connected: Bool) {
-        let wasConnected = remoteConnected
         remoteConnected = connected
-        if !connected {
-            remoteBatteryReader.cancel()
-            remoteBatteryPercent = nil
-            lastBatteryRefreshAt = nil
-            batteryRefreshInFlight = false
-        }
         rebuildMenu()
-        if connected {
-            refreshRemoteBattery(force: !wasConnected || remoteBatteryPercent == nil)
-        }
     }
 
     func updateRemoteInputState(_ state: RemoteInputState) {
@@ -809,41 +830,18 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     func updateBluetoothAccessState(_ state: BluetoothAccessState) {
         guard bluetoothAccessState != state else { return }
         bluetoothAccessState = state
-        if !state.allowsBatteryLookup {
-            remoteBatteryReader.cancel()
-            remoteBatteryPercent = nil
-            lastBatteryRefreshAt = nil
-            batteryRefreshInFlight = false
-        }
+        if !state.allowsBatteryLookup { updateConnectedRemotes([]) }
         rebuildMenu()
-        if state.allowsBatteryLookup, remoteConnected {
-            refreshRemoteBattery(force: true)
-        }
     }
 
-    private func refreshRemoteBattery(force: Bool = false) {
-        guard remoteConnected,
-              bluetoothAccessState.allowsBatteryLookup,
-              !batteryRefreshInFlight else { return }
-        if !force,
-           let lastBatteryRefreshAt,
-           Date().timeIntervalSince(lastBatteryRefreshAt) < batteryRefreshInterval {
-            return
-        }
-
-        batteryRefreshInFlight = true
-        remoteBatteryReader.readBatteryPercent { [weak self] percent in
-            guard let self = self else { return }
-            self.batteryRefreshInFlight = false
-            guard self.remoteConnected else {
+    private func refreshRemoteBattery() {
+        guard bluetoothAccessState.allowsBatteryLookup else { return }
+        for remote in connectedRemotes {
+            batteryReaders[remote.id]?.refresh { [weak self] percent in
+                guard let self, self.connectedRemotes.contains(remote) else { return }
+                self.batteries[remote.id] = percent
                 self.rebuildMenu()
-                return
             }
-            self.lastBatteryRefreshAt = Date()
-            if let percent {
-                self.remoteBatteryPercent = percent
-            }
-            self.rebuildMenu()
         }
     }
 
@@ -912,10 +910,23 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         rebuildMenu()
     }
 
-    func updateConnectedFamilies(_ families: [RemoteGeneration: String]) {
-        guard connectedFamilies != families else { return }
-        connectedFamilies = families
+    func updateConnectedRemotes(_ remotes: [ConnectedRemote]) {
+        guard connectedRemotes != remotes else { return }
+        let previous = connectedRemotes
+        connectedRemotes = remotes
+        for old in previous where !remotes.contains(old) {
+            batteryReaders.removeValue(forKey: old.id)?.cancel()
+            batteries[old.id] = nil
+        }
+        for remote in remotes where batteryReaders[remote.id] == nil {
+            batteryReaders[remote.id] = RemoteBatteryReader(remote: remote)
+        }
         rebuildMenu()
+        refreshRemoteBattery()
+    }
+
+    func removeRemote(address: String) {
+        updateConnectedRemotes(connectedRemotes.filter { $0.id != address })
     }
 
     func updateRemoteGeneration(_ generation: RemoteGeneration) {

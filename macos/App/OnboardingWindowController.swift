@@ -129,7 +129,7 @@ private struct OnboardingView: View {
             Text("Welcome to VibeBridge")
                 .font(.system(size: 19, weight: .semibold)).foregroundStyle(.primary)
             Text("Hold Siri to speak. Soundcore Work streams whenever connected and may save recordings on the device.")
-            Text("Click the bridge in the menu bar to open Settings.")
+            Text("Open Settings from the menu bar to set up your devices, including DJI Mic Mini.")
         }
         .font(.callout)
         .multilineTextAlignment(.center)
@@ -148,7 +148,7 @@ private struct OnboardingView: View {
             permission("Bluetooth", "Connect to your devices.", granted: model.access.bluetooth,
                        action: actions.requestBluetooth)
             Divider()
-            permission("Input Monitoring", "Read Siri Remote buttons.", granted: model.access.input,
+            permission("Input Monitoring", "Siri Remote and DJI USB buttons.", granted: model.access.input,
                        action: actions.requestInput)
             Divider()
             permission("Accessibility", "Send shortcuts and move the cursor.", granted: model.access.accessibility,
