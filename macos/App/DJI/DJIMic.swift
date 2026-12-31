@@ -3,6 +3,10 @@ import CoreBluetooth
 import Observation
 import DJIProtocol
 
+extension Link {
+    var connectionStatus: String { self == .usb ? "USB connected" : "Bluetooth connected" }
+}
+
 extension TapAction {
     var name: String {
         switch self {
@@ -76,10 +80,8 @@ final class DJIMic {
             input.reset(pace)
         }
     }
-    private(set) var hasListened: Bool
     var paused: Bool {
         didSet {
-            if !paused { hasListened = true }
             defaults.set(!paused, forKey: "dji.enabled")
             guard lifecycleActive else { return }
             if paused { stopDevices() } else { refresh() }
@@ -95,6 +97,7 @@ final class DJIMic {
     private(set) var accessibility = false
     private(set) var bluetoothAccess = false
     private(set) var usbAccess = false
+    @ObservationIgnored var onLinkChange: (() -> Void)?
     private(set) var link: Link?
     var menuVisible = false { didSet { input.cancel() } }
     var showUSB: Bool { preference == .usb || (preference == .automatic && usbInventory != .missing) }
@@ -141,7 +144,6 @@ final class DJIMic {
         transmitter = defaults.string(forKey: "dji.transmitter") ?? ""
         instant = defaults.bool(forKey: "dji.instant")
         pace = Pace(rawValue: defaults.integer(forKey: "dji.pace")) ?? .normal
-        hasListened = defaults.object(forKey: "dji.enabled") != nil
         paused = !defaults.bool(forKey: "dji.enabled")
         if let data = defaults.data(forKey: "dji.shortcuts"),
             let decoded = try? JSONDecoder().decode([TapAction: Shortcut].self, from: data)
@@ -172,7 +174,7 @@ final class DJIMic {
 
     var status: String {
         if paused || suspended { return "Paused" }
-        if let link { return link == .usb ? "USB connected" : "Bluetooth connected" }
+        if let link { return link.connectionStatus }
         if preference != .bluetooth {
             switch usbInventory {
             case .multiple: return "Multiple USB receivers"
@@ -472,6 +474,7 @@ final class DJIMic {
         if changed {
             input.reset(pace, changedDevice: true)
             link = next
+            onLinkChange?()
         }
         if changed || refreshAccess || !showsShortcutAccess { refreshShortcutAccess() }
         scheduleCheck()

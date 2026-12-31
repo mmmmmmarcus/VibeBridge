@@ -8,6 +8,7 @@ import RemoteAudioProtocol
 
 import AppKit
 import HelperProtocol
+import DJIProtocol
 import Combine
 import ServiceManagement
 
@@ -255,6 +256,10 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
 
         menu.delegate = self
         setupMenuBar()
+        DJIMic.shared.onLinkChange = { [weak self] in
+            // Closed menus refresh through menuNeedsUpdate when opened.
+            if DJIMic.shared.menuVisible { self?.rebuildMenu() }
+        }
         soundcoreObserver = SoundcoreManager.shared.$status.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
             self?.rebuildMenu()
         }
@@ -390,7 +395,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         openSettings(tab: .dji)
     }
 
-    @objc private func pauseDJI() { DJIMic.shared.paused.toggle() }
+    @objc private func pauseDJI() { DJIMic.shared.paused = true }
 
     @objc func showSettings() { openSettings(tab: nil) }
 
@@ -609,6 +614,22 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         return item
     }
 
+    static func finishDeviceSection(in menu: NSMenu, djiLink: Link?, target: MenuBarManager?) {
+        if let djiLink {
+            let item = NSMenuItem(title: "DJI Mic Mini · " + djiLink.connectionStatus, action: nil, keyEquivalent: "")
+            let controls = NSMenu()
+            let settings = controls.addItem(withTitle: "DJI Mic Mini Settings…", action: #selector(showDJI), keyEquivalent: "")
+            settings.target = target
+            let pause = controls.addItem(withTitle: "Pause Listening", action: #selector(pauseDJI), keyEquivalent: "")
+            pause.target = target
+            item.submenu = controls
+            menu.addItem(item)
+        }
+        if menu.numberOfItems > 0 {
+            menu.addItem(.separator())
+        }
+    }
+
     private func rebuildMenu() {
         menu.removeAllItems()
         settingsWindowController?.update(settingsSnapshot)
@@ -620,20 +641,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         if SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting {
             menu.addItem(makeDeviceStatusItem(soundcore: true))
         }
-        let dji = DJIMic.shared
-        if dji.hasListened {
-            let item = NSMenuItem(title: "DJI Mic Mini · " + dji.status, action: nil, keyEquivalent: "")
-            let controls = NSMenu()
-            let settings = controls.addItem(withTitle: "DJI Mic Mini Settings…", action: #selector(showDJI), keyEquivalent: "")
-            settings.target = self
-            let pause = controls.addItem(withTitle: dji.paused ? "Resume Listening" : "Pause Listening", action: #selector(pauseDJI), keyEquivalent: "")
-            pause.target = self
-            item.submenu = controls
-            menu.addItem(item)
-        }
-        if showRemote || SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting || dji.hasListened {
-            menu.addItem(.separator())
-        }
+        Self.finishDeviceSection(in: menu, djiLink: DJIMic.shared.link, target: self)
 
         // Settings must remain reachable before pairing and while the remote sleeps.
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")

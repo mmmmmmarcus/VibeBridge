@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 import DJIProtocol
 @testable import VibeBridge
@@ -108,14 +108,14 @@ import DJIProtocol
     let defaults = try #require(UserDefaults(suiteName: domain))
     defer { defaults.removePersistentDomain(forName: domain) }
     let first = DJIMic(defaults: defaults)
-    #expect(!first.hasListened && first.paused)
+    #expect(first.paused && first.link == nil)
     first.paused = false
     defaults.set(9, forKey: "dji.gain") // Preserve old preferences without using them.
     first.pace = .fast
     first.preference = .usb
     first.save(Shortcut(13, [.maskControl, .maskShift]), for: .send)
     let second = DJIMic(defaults: defaults)
-    #expect(second.hasListened && !second.paused)
+    #expect(!second.paused && second.link == nil)
     #expect(defaults.integer(forKey: "dji.gain") == 9)
     #expect(second.pace == .fast)
     #expect(second.preference == .usb)
@@ -124,6 +124,25 @@ import DJIProtocol
     #expect(second.bindings[.dictate] == Shortcut.standard(.dictate))
     second.resetBindings()
     #expect(DJIMic(defaults: defaults).bindings[.send] == Shortcut.standard(.send))
+}
+
+@MainActor @Test func menuOnlyShowsLiveDJILinks() {
+    let menu = NSMenu()
+    MenuBarManager.finishDeviceSection(in: menu, djiLink: nil, target: nil)
+    #expect(menu.items.isEmpty)
+
+    menu.addItem(withTitle: "Soundcore Work", action: nil, keyEquivalent: "")
+    MenuBarManager.finishDeviceSection(in: menu, djiLink: nil, target: nil)
+    #expect(menu.items.map(\.title) == ["Soundcore Work", ""])
+    #expect(menu.items.last?.isSeparatorItem == true)
+
+    for (link, title) in [(Link.usb, "USB connected"), (.bluetooth, "Bluetooth connected")] {
+        menu.removeAllItems()
+        MenuBarManager.finishDeviceSection(in: menu, djiLink: link, target: nil)
+        #expect(menu.items.map(\.title) == ["DJI Mic Mini · " + title, ""])
+        #expect(menu.items.first?.submenu?.items.map(\.title) == ["DJI Mic Mini Settings…", "Pause Listening"])
+        #expect(menu.items.last?.isSeparatorItem == true)
+    }
 }
 
 @MainActor @Test func reopeningSettingsRestoresPaneWithoutArmingTheTestButton() throws {

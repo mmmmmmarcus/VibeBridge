@@ -41,8 +41,9 @@ your voice app. The DJI controls do not require the virtual driver, Siri
 helper or microphone permission. Other DJI models are unsupported.
 
 1. In **Settings → DJI Mic Mini → Device**, choose **Start Listening**. This
-   setting starts off and is remembered. Pause or resume from the device pane
-   or the menu bar. Use one transmitter with the LED enabled.
+   setting starts off and is remembered. The DJI menu bar controls appear only
+   while a USB or Bluetooth button connection is active. You can pause from
+   the menu bar and resume in the Device pane. Use one transmitter with the LED enabled.
 2. **Prefer Bluetooth** uses an available paired transmitter first and can
    fall back to the paired USB receiver. **Bluetooth Only** and **USB Only**
    keep to one transport. For direct Bluetooth, leave the receiver in its case,
