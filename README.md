@@ -40,10 +40,15 @@ previously selected the VibeBridge virtual microphone, change the input in
 your voice app. The DJI controls do not require the virtual driver, Siri
 helper or microphone permission. Other DJI models are unsupported.
 
-1. In **Settings → DJI Mic Mini → Device**, choose **Start Listening**. This
-   setting starts off and is remembered. The DJI menu bar controls appear only
-   while a USB or Bluetooth button connection is active. You can pause from
-   the menu bar and resume in the Device pane. Use one transmitter with the LED enabled.
+1. VibeBridge listens automatically when a compatible device connects over
+   the selected transport. Use **Settings → DJI Mic Mini → Device** to choose
+   the connection. Use one transmitter with the LED enabled. The DJI menu
+   appears only while the button connection is active.
+   **Disconnect** closes the paired transmitter’s Bluetooth link to this Mac,
+   including Bluetooth audio. For USB it releases button and battery access
+   while keeping the receiver available to audio apps. Choose **Reconnect**
+   in Device or replug the USB receiver to restore controls. For Bluetooth,
+   reconnect the transmitter in macOS Bluetooth settings.
 2. **Prefer Bluetooth** uses an available paired transmitter first and can
    fall back to the paired USB receiver. **Bluetooth Only** and **USB Only**
    keep to one transport. For direct Bluetooth, leave the receiver in its case,
@@ -79,6 +84,17 @@ helper or microphone permission. Other DJI models are unsupported.
 7. **Report to Shortcut** measures the time from receiving the last packet
    of a valid report to posting the shortcut in Instant Trigger mode. The
    physical press and voice app startup fall outside that measurement.
+
+With a USB receiver connected, open the menu or **DJI Mic Mini → Device**
+and allow a moment for the next battery report. Each transmitter has seven
+levels (1/7 lowest, 7/7 highest) and a separate charging flag. A missing
+reading means no verified data is available. Bluetooth direct connections,
+the receiver and the charging case have no battery display.
+
+Battery readings use the [Mic Mini v2 status format](https://github.com/ShadowBitBasher/DJI-Mic-Control/blob/main/PROTOCOL.md)
+and [USB status notes](https://github.com/hogancv/dji-mic-mini-monitor/blob/main/docs/PROTOCOL.md).
+The app listens on the receiver’s vendor interface only while the menu or
+Device pane is visible. Close both before using another USB configuration app.
 
 The USB path reads HID button events. The Bluetooth path reads the standard
 serial service (RFCOMM 12). The transmitter interleaves status bytes with

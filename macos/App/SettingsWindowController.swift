@@ -411,6 +411,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) { refreshDiagnostics() }
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        DJIMic.shared.settingsVisible = window?.occlusionState.contains(.visible) == true
+    }
+
     func show(tab: SettingsTab? = nil) {
         if let tab { model.tab = tab }
         NSApp.setActivationPolicy(.regular)
@@ -422,6 +426,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        DJIMic.shared.settingsVisible = false
         DJIMic.shared.closePane()
         // Keep the Dock entry while minimized so it can restore Settings, but return
         // to menu-bar-only operation when the retained settings window is closed.

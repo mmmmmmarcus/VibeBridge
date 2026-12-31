@@ -226,6 +226,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
     private var editingGeneration: RemoteGeneration = .aluminumClickpad
     private var connectedRemotes: [ConnectedRemote] = []
     var disconnectRemote: ((ConnectedRemote) -> Void)?
+    private weak var djiItem: NSMenuItem?
     private var soundcoreObserver: AnyCancellable?
     /// The remote's own Bluetooth name, shown under the connection state. nil falls back to
     /// the hardware family, which is all we know before any interface opens.
@@ -259,6 +260,10 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         DJIMic.shared.onLinkChange = { [weak self] in
             // Closed menus refresh through menuNeedsUpdate when opened.
             if DJIMic.shared.menuVisible { self?.rebuildMenu() }
+        }
+        DJIMic.shared.onBatteryChange = { [weak self] in
+            guard let item = self?.djiItem, DJIMic.shared.link == .usb else { return }
+            Self.updateBattery(item, readings: DJIMic.shared.batteries)
         }
         soundcoreObserver = SoundcoreManager.shared.$status.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
             self?.rebuildMenu()
@@ -395,7 +400,7 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         openSettings(tab: .dji)
     }
 
-    @objc private func pauseDJI() { DJIMic.shared.paused = true }
+    @objc private func disconnectDJI() { DJIMic.shared.disconnect() }
 
     @objc func showSettings() { openSettings(tab: nil) }
 
@@ -614,20 +619,39 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         return item
     }
 
-    static func finishDeviceSection(in menu: NSMenu, djiLink: Link?, target: MenuBarManager?) {
+    // Update the existing item so a charge change never closes the submenu.
+    static func updateBattery(_ item: NSMenuItem, readings: [TransmitterBattery]) {
+        let summary: String
+        if let tx = readings.first {
+            summary = readings.count == 1 ? tx.label : readings.map {
+                "TX\($0.id) \($0.bars)/7" + ($0.charging ? "⚡︎" : "")
+            }.joined(separator: " · ")
+            item.image = readings.count == 1 ? NSImage(systemSymbolName: tx.symbol, accessibilityDescription: "Transmitter battery") : nil
+        } else {
+            summary = Link.usb.connectionStatus
+            item.image = nil
+        }
+        item.title = "DJI Mic Mini · " + summary
+    }
+
+    @discardableResult
+    static func finishDeviceSection(in menu: NSMenu, djiLink: Link?, target: MenuBarManager?) -> NSMenuItem? {
+        var djiItem: NSMenuItem?
         if let djiLink {
             let item = NSMenuItem(title: "DJI Mic Mini · " + djiLink.connectionStatus, action: nil, keyEquivalent: "")
             let controls = NSMenu()
             let settings = controls.addItem(withTitle: "DJI Mic Mini Settings…", action: #selector(showDJI), keyEquivalent: "")
             settings.target = target
-            let pause = controls.addItem(withTitle: "Pause Listening", action: #selector(pauseDJI), keyEquivalent: "")
-            pause.target = target
+            let disconnect = controls.addItem(withTitle: "Disconnect", action: #selector(disconnectDJI), keyEquivalent: "")
+            disconnect.target = target
             item.submenu = controls
             menu.addItem(item)
+            djiItem = item
         }
         if menu.numberOfItems > 0 {
             menu.addItem(.separator())
         }
+        return djiItem
     }
 
     private func rebuildMenu() {
@@ -641,7 +665,10 @@ final class MenuBarManager: NSObject, NSMenuDelegate {
         if SoundcoreManager.shared.ready || SoundcoreManager.shared.connecting {
             menu.addItem(makeDeviceStatusItem(soundcore: true))
         }
-        Self.finishDeviceSection(in: menu, djiLink: DJIMic.shared.link, target: self)
+        djiItem = Self.finishDeviceSection(in: menu, djiLink: DJIMic.shared.link, target: self)
+        if let djiItem, DJIMic.shared.link == .usb {
+            Self.updateBattery(djiItem, readings: DJIMic.shared.batteries)
+        }
 
         // Settings must remain reachable before pairing and while the remote sleeps.
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")

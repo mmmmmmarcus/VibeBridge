@@ -108,14 +108,14 @@ import DJIProtocol
     let defaults = try #require(UserDefaults(suiteName: domain))
     defer { defaults.removePersistentDomain(forName: domain) }
     let first = DJIMic(defaults: defaults)
-    #expect(first.paused && first.link == nil)
-    first.paused = false
+    #expect(first.link == nil)
+    defaults.set(false, forKey: "dji.enabled") // Old Pause Listening preference.
     defaults.set(9, forKey: "dji.gain") // Preserve old preferences without using them.
     first.pace = .fast
     first.preference = .usb
     first.save(Shortcut(13, [.maskControl, .maskShift]), for: .send)
     let second = DJIMic(defaults: defaults)
-    #expect(!second.paused && second.link == nil)
+    #expect(second.link == nil && second.status == "USB disconnected")
     #expect(defaults.integer(forKey: "dji.gain") == 9)
     #expect(second.pace == .fast)
     #expect(second.preference == .usb)
@@ -140,7 +140,7 @@ import DJIProtocol
         menu.removeAllItems()
         MenuBarManager.finishDeviceSection(in: menu, djiLink: link, target: nil)
         #expect(menu.items.map(\.title) == ["DJI Mic Mini · " + title, ""])
-        #expect(menu.items.first?.submenu?.items.map(\.title) == ["DJI Mic Mini Settings…", "Pause Listening"])
+        #expect(menu.items.first?.submenu?.items.map(\.title) == ["DJI Mic Mini Settings…", "Disconnect"])
         #expect(menu.items.last?.isSeparatorItem == true)
     }
 }
@@ -150,9 +150,7 @@ import DJIProtocol
     let defaults = try #require(UserDefaults(suiteName: domain))
     defer { defaults.removePersistentDomain(forName: domain) }
     let hub = DJIMic(defaults: defaults)
-    #expect(hub.paused)
-    #expect(hub.status == "Paused")
-    #expect(hub.hint == nil)
+    #expect(hub.link == nil && !hub.canReconnect)
     #expect(!hub.showUSB && !hub.showTransmitterPicker)
     hub.preference = .usb
     #expect(hub.showUSB)
@@ -164,7 +162,7 @@ import DJIProtocol
     #expect(!hub.practicing && hub.page == .device)
     let reopened = DJIMic(defaults: defaults)
     #expect(!reopened.practicing)
-    #expect(reopened.paused && !reopened.ready)
+    #expect(!reopened.ready && !reopened.canReconnect)
     #expect(reopened.diagnosticSummary.contains("Buttons only"))
 }
 
@@ -239,4 +237,30 @@ import DJIProtocol
     #expect(!control.isPending)
     #expect(candidates == 1)
     control.cancel()
+}
+
+@MainActor @Test func manualUSBDisconnectOnlyExcludesTheCurrentAttachment() {
+    let receiver = USB.Inventory.single(location: 123, entryID: 1)
+    var disconnect = USB.Disconnect()
+    #expect(!disconnect.excludes(receiver))
+    disconnect.release(receiver)
+    #expect(disconnect.excludes(receiver))
+    #expect(!disconnect.excludes(.missing))
+    #expect(!disconnect.excludes(.multiple))
+    #expect(disconnect.excludes(receiver))
+    #expect(!disconnect.excludes(.single(location: 123, entryID: 2)))
+    #expect(!disconnect.excludes(.single(location: 456, entryID: 3)))
+    disconnect = USB.Disconnect()
+    #expect(!disconnect.excludes(receiver))
+}
+
+@MainActor @Test func disconnectTargetsTheActiveTransportEvenDuringHandover() {
+    #expect(DJIMic.disconnectTarget(link: .usb, radio: .connecting) == .usb)
+    #expect(DJIMic.disconnectTarget(link: .usb, radio: .interrupted) == .usb)
+    #expect(DJIMic.disconnectTarget(link: .bluetooth, radio: .live) == .bluetooth)
+    #expect(DJIMic.disconnectTarget(link: nil, radio: .interrupted) == .bluetooth)
+    #expect(DJIMic.disconnectTarget(link: nil, radio: .connecting) == .bluetooth)
+    for state in [Bluetooth.State.disconnected, .waiting, .off, .ambiguous, .notPaired, .needsAccess] {
+        #expect(DJIMic.disconnectTarget(link: nil, radio: state) == nil)
+    }
 }

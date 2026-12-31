@@ -14,7 +14,10 @@ struct DJIPane: View {
                 .pickerStyle(.segmented)
             }
             switch mic.page {
-            case .device: device
+            case .device:
+                device
+                    .onAppear { mic.devicePageVisible = true }
+                    .onDisappear { mic.devicePageVisible = false }
             case .shortcuts: shortcuts
             case .practice: practice
             }
@@ -27,8 +30,16 @@ struct DJIPane: View {
     @ViewBuilder private var device: some View {
         Section {
             SettingsRow(title: mic.status, statusDot: mic.link == nil ? .secondary : .green) {
-                Button(mic.paused ? "Start Listening" : "Pause Listening") { mic.paused.toggle() }
-                    .accessibilityIdentifier("settings.dji.listening")
+                if let link = mic.disconnectTarget {
+                    Button("Disconnect") { mic.disconnect() }
+                        .accessibilityIdentifier("settings.dji.disconnect")
+                        .help(link == .usb
+                            ? "Release button controls and battery monitoring. USB audio stays available."
+                            : "Disconnect this transmitter from the Mac, including Bluetooth audio.")
+                } else if mic.canReconnect {
+                    Button("Reconnect") { mic.reconnect() }
+                        .accessibilityIdentifier("settings.dji.reconnect")
+                }
             }
             Picker("Connection", selection: $mic.preference) {
                 Text("Prefer Bluetooth").tag(Preference.automatic)
@@ -46,17 +57,19 @@ struct DJIPane: View {
                     }
                 }
             }
-            if !mic.paused && mic.preference != .usb {
+            if mic.preference != .usb {
                 SettingsRow(title: "Bluetooth", subtitle: mic.radioState == .live ? mic.deviceName : mic.bluetoothStatus) {
                     if !mic.bluetoothAccess {
                         Button("Allow Access…") { mic.grantBluetooth() }
                     } else {
                         Button("Bluetooth Settings…") { mic.settings("com.apple.BluetoothSettings") }
-                        Button("Reconnect") { mic.reconnect() }
+                        if !mic.canReconnect && [.unsupported, .retrying, .interrupted].contains(mic.radioState) {
+                            Button("Retry") { mic.reconnect() }
+                        }
                     }
                 }
             }
-            if !mic.paused && mic.showUSB {
+            if mic.showUSB {
                 SettingsRow(title: "USB Receiver", subtitle: mic.usbConnectionIssue) {
                     if !mic.usbAttached {
                         Text("Not connected").foregroundStyle(.secondary)
@@ -67,6 +80,25 @@ struct DJIPane: View {
                     } else {
                         Text(mic.link == .usb ? "Connected" : "Attached").foregroundStyle(.secondary)
                     }
+                }
+            }
+            ForEach(mic.batteries) { tx in
+                SettingsRow(title: "Transmitter \(tx.id) Battery") {
+                    let tint: Color = tx.charging || tx.bars > 2 ? .green : .orange
+                    HStack(spacing: 8) {
+                        Text(tx.label).monospacedDigit()
+                        if tx.charging { Image(systemName: "bolt.fill").foregroundStyle(.green) }
+                        HStack(spacing: 2) {
+                            ForEach(1...7, id: \.self) { step in
+                                RoundedRectangle(cornerRadius: 1.5)
+                                    .fill(step <= tx.bars ? tint : .secondary.opacity(0.2))
+                                    .frame(width: 5, height: 12)
+                            }
+                        }
+                        .accessibilityHidden(true)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(tx.label)
                 }
             }
             if let last = mic.lastShortcut {
@@ -84,7 +116,6 @@ struct DJIPane: View {
             }
         } footer: {
             if let hint = mic.hint, hint != mic.usbConnectionIssue { Text(hint) }
-            if mic.paused { Text("Start Listening to connect. You can try the on-screen button in Practice while paused.") }
             Text("Buttons only. Select the DJI Mic Mini or its USB receiver as the microphone in your voice app. Keep the transmitter LED on.")
             if mic.preference != .usb {
                 Text("For Bluetooth, leave the receiver in its case. If button reports pause during dictation, use the keyboard shortcut to stop.")
@@ -205,10 +236,8 @@ struct DJIDiagnosticsSection: View {
     var body: some View {
         Section("DJI Mic Mini") {
             LabeledContent("Connection", value: mic.status)
-            if !mic.paused {
-                LabeledContent("Connection Retries", value: String(mic.reconnects))
-                LabeledContent("Interrupted Reports", value: String(mic.interruptedReports))
-            }
+            LabeledContent("Connection Retries", value: String(mic.reconnects))
+            LabeledContent("Interrupted Reports", value: String(mic.interruptedReports))
         }
     }
 }

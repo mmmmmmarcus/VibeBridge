@@ -34,7 +34,7 @@ private nonisolated final class ChannelSink: NSObject, IOBluetoothRFCOMMChannelD
 @MainActor
 final class Bluetooth: NSObject, CBCentralManagerDelegate {
     enum State: Equatable {
-        case off, needsAccess, notPaired, waiting, connecting, interrupted, unsupported, retrying, live, ambiguous, poweredOff
+        case off, needsAccess, notPaired, waiting, connecting, interrupted, unsupported, retrying, live, ambiguous, poweredOff, disconnected
     }
 
     struct Transmitter: Identifiable, Equatable {
@@ -56,6 +56,7 @@ final class Bluetooth: NSObject, CBCentralManagerDelegate {
     private var channel: IOBluetoothRFCOMMChannel?
     private var address: String?
     private var automatic: String?
+    private var disconnectedAddress: String?
     private var generation = 0
     private var failures = 0
     private var retryAt = 0
@@ -120,7 +121,20 @@ final class Bluetooth: NSObject, CBCentralManagerDelegate {
         state = reason
     }
 
+    /// Release RFCOMM before asking macOS to close just this paired radio.
+    /// If macOS keeps the link up, do not reopen it on the next inventory pass.
+    func disconnect() {
+        guard let id = address else { return }
+        disconnectedAddress = id
+        stop(.disconnected)
+        guard Self.allowed, let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice],
+              let device = paired.first(where: { $0.addressString == id }),
+              let name = device.name, MiniName.matches(name), device.isConnected() else { return }
+        if device.closeConnection() == kIOReturnSuccess { disconnectedAddress = nil }
+    }
+
     func retry() {
+        disconnectedAddress = nil
         automatic = nil
         retryAt = 0
         failures = 0
@@ -178,6 +192,13 @@ final class Bluetooth: NSObject, CBCentralManagerDelegate {
             return Transmitter(id: id, name: name, connected: $0.isConnected())
         }.sorted { $0.name < $1.name }
         let eligible = devices.filter(\.connected)
+        if let id = disconnectedAddress {
+            if eligible.contains(where: { $0.id == id }) {
+                stop(.disconnected)
+                return
+            }
+            disconnectedAddress = nil
+        }
         let selector = Self.choose(connected: eligible.map(\.id), preferred: preferred, pinned: automatic)
         if selector == nil && !eligible.isEmpty && preferred.isEmpty {
             stop(.ambiguous)

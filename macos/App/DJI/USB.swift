@@ -10,12 +10,29 @@ import DJIProtocol
 final class USB {
     enum State: Equatable { case off, waiting, needsAccess, busy, live }
     enum Inventory: Equatable {
-        case missing, multiple, single(location: UInt32?)
+        case missing, multiple, single(location: UInt32?, entryID: UInt64)
+
+        // A port can be reused between inventory polls. The registry ID
+        // distinguishes a physical replug even at the same location.
+        var entryID: UInt64? {
+            if case let .single(_, id) = self { return id }
+            return nil
+        }
         var attached: Bool {
             if case .single = self { return true }
             return false
         }
     }
+    struct Disconnect {
+        private var excluded: UInt64?
+
+        mutating func release(_ inventory: Inventory) { excluded = inventory.entryID }
+
+        func excludes(_ inventory: Inventory) -> Bool {
+            excluded != nil && inventory.entryID == excluded
+        }
+    }
+
     var changed: () -> Void = {}
     var invalidTime: () -> Void = {}
     private var location: UInt32?
@@ -41,11 +58,9 @@ final class USB {
 
     static var inventory: Inventory {
         guard let description = IOServiceMatching("IOUSBHostDevice") else { return .missing }
-        let identifiers = ["idVendor": Shutter.vendor, "idProduct": Shutter.product] as CFDictionary
-        let key = kIOPropertyMatchKey as CFString
-        CFDictionarySetValue(
-            description, Unmanaged.passUnretained(key).toOpaque(),
-            Unmanaged.passUnretained(identifiers).toOpaque())
+        (description as NSMutableDictionary)[kIOPropertyMatchKey] = [
+            "idVendor": Shutter.vendor, "idProduct": Shutter.product
+        ]
         var iterator: io_iterator_t = IO_OBJECT_NULL
         guard IOServiceGetMatchingServices(kIOMainPortDefault, description, &iterator) == KERN_SUCCESS else {
             return .missing
@@ -58,12 +73,14 @@ final class USB {
         if another != IO_OBJECT_NULL { IOObjectRelease(another); return .multiple }
         let port = IORegistryEntryCreateCFProperty(
             first, "locationID" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
-        guard IOIteratorIsValid(iterator) != 0 else { return .missing }
-        return .single(location: port?.uint32Value == 0 ? nil : port?.uint32Value)
+        var entryID: UInt64 = 0
+        guard IOIteratorIsValid(iterator) != 0,
+              IORegistryEntryGetRegistryEntryID(first, &entryID) == KERN_SUCCESS else { return .missing }
+        return .single(location: port?.uint32Value == 0 ? nil : port?.uint32Value, entryID: entryID)
     }
 
     func refresh(_ inventory: Inventory) {
-        guard case .single(let port?) = inventory, port != 0 else { stop(.waiting); return }
+        guard case .single(let port?, _) = inventory, port != 0 else { stop(.waiting); return }
         if let location, location != port { stop(.waiting) }
         guard Self.allowed else { stop(.needsAccess); return }
         guard uptimeMS() >= retryAt else { return }

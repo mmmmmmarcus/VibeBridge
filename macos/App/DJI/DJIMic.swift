@@ -36,7 +36,7 @@ final class DJIMic {
     @ObservationIgnored private var lockTokens: [NSObjectProtocol] = []
     @ObservationIgnored private var lifecycleActive = false
     @ObservationIgnored private var promptedForAccessibility = false
-    var showsShortcutAccess: Bool { link != nil && !paused && !suspended }
+    var showsShortcutAccess: Bool { link != nil && !suspended }
     static let shared = DJIMic()
     private(set) var reconnects = 0
     private(set) var interruptedReports = 0
@@ -80,13 +80,20 @@ final class DJIMic {
             input.reset(pace)
         }
     }
-    var paused: Bool {
-        didSet {
-            defaults.set(!paused, forKey: "dji.enabled")
-            guard lifecycleActive else { return }
-            if paused { stopDevices() } else { refresh() }
-        }
+    private var usbDisconnect = USB.Disconnect()
+    private var usbDisconnected: Bool { usbDisconnect.excludes(usbInventory) }
+    // A Bluetooth channel can still be open when button reports stall.
+    // Keep Disconnect available in Settings without enabling shortcuts.
+    var disconnectTarget: Link? {
+        Self.disconnectTarget(link: link, radio: radioState)
     }
+
+    static func disconnectTarget(link: Link?, radio: Bluetooth.State) -> Link? {
+        if let link { return link }
+        return radio == .interrupted || radio == .connecting ? .bluetooth : nil
+    }
+
+    var canReconnect: Bool { disconnectTarget == nil && (usbDisconnected || radioState == .disconnected) }
     private(set) var bindings: Bindings
     private(set) var radioState: Bluetooth.State = .off
     private(set) var transmitters: [Bluetooth.Transmitter] = []
@@ -99,7 +106,33 @@ final class DJIMic {
     private(set) var usbAccess = false
     @ObservationIgnored var onLinkChange: (() -> Void)?
     private(set) var link: Link?
-    var menuVisible = false { didSet { input.cancel() } }
+    var menuVisible = false { didSet { input.cancel(); syncBatteryReader() } }
+    var settingsVisible = false { didSet { syncBatteryReader() } }
+    var devicePageVisible = false { didSet { syncBatteryReader() } }
+    @ObservationIgnored private var batteryReader: USBBatteryReader?
+    @ObservationIgnored var onBatteryChange: (() -> Void)?
+    private(set) var batteries: [TransmitterBattery] = [] {
+        didSet { if batteries != oldValue { onBatteryChange?() } }
+    }
+
+    private func syncBatteryReader() {
+        let location: UInt32?
+        if link == .usb, menuVisible || (settingsVisible && devicePageVisible),
+           case let .single(port?, _) = usbInventory {
+            location = port
+        } else {
+            location = nil
+        }
+        guard location != batteryReader?.location else { return }
+        batteryReader?.cancel()
+        batteryReader = nil
+        batteries = []
+        guard let location else { return }
+        let reader = USBBatteryReader(location: location)
+        batteryReader = reader
+        reader.start { [weak self] in self?.batteries = $0 ?? [] }
+    }
+
     var showUSB: Bool { preference == .usb || (preference == .automatic && usbInventory != .missing) }
     var showTransmitterPicker: Bool {
         preference != .usb && (transmitters.count > 1 || !transmitter.isEmpty || radioState == .ambiguous)
@@ -144,7 +177,6 @@ final class DJIMic {
         transmitter = defaults.string(forKey: "dji.transmitter") ?? ""
         instant = defaults.bool(forKey: "dji.instant")
         pace = Pace(rawValue: defaults.integer(forKey: "dji.pace")) ?? .normal
-        paused = !defaults.bool(forKey: "dji.enabled")
         if let data = defaults.data(forKey: "dji.shortcuts"),
             let decoded = try? JSONDecoder().decode([TapAction: Shortcut].self, from: data)
         {
@@ -157,7 +189,7 @@ final class DJIMic {
     var ready: Bool { showsShortcutAccess && accessibility }
 
     var bluetoothStatus: String {
-        if paused || suspended { return "Paused" }
+        if suspended { return "Suspended" }
         if !bluetoothAccess { return "Not allowed" }
         switch radioState {
         case .needsAccess: return "Not allowed"
@@ -167,18 +199,21 @@ final class DJIMic {
         case .retrying: return "Reconnecting…"
         case .interrupted: return "Waiting for button reports"
         case .unsupported: return "Unsupported channel"
+        case .disconnected: return "Disconnected from VibeBridge"
         case .live: return "Connected"
         default: return "Not connected"
         }
     }
 
     var status: String {
-        if paused || suspended { return "Paused" }
+        if suspended { return "Suspended" }
         if let link { return link.connectionStatus }
+        if disconnectTarget == .bluetooth { return bluetoothStatus }
+        if canReconnect { return "Disconnected" }
         if preference != .bluetooth {
             switch usbInventory {
             case .multiple: return "Multiple USB receivers"
-            case .single(location: nil): return "Check USB connection"
+            case .single(location: nil, entryID: _): return "Check USB connection"
             default: break
             }
         }
@@ -195,17 +230,21 @@ final class DJIMic {
     var usbConnectionIssue: String? {
         switch usbInventory {
         case .multiple: "Connect just one USB receiver."
-        case .single(location: nil): "Check the receiver and the USB data cable."
+        case .single(location: nil, entryID: _): "Check the receiver and the USB data cable."
         default: nil
         }
     }
 
     var hint: String? {
-        if paused { return nil }
+        if suspended { return nil }
         if link != nil {
             if !accessibility { return "Allow shortcuts to be sent to the active text field." }
             return nil
         }
+        if radioState == .disconnected {
+            return "The transmitter is still connected to macOS. Disconnect it in Bluetooth Settings or reconnect to VibeBridge."
+        }
+        if canReconnect && usbDisconnected { return "Reconnect or unplug and reinsert the receiver to restore button controls." }
         if preference != .bluetooth, let usbConnectionIssue { return usbConnectionIssue }
         if usbState == .needsAccess { return "Allow Input Monitoring to use the transmitter’s pairing button over USB." }
         if usbState == .busy { return "Button input from the receiver is unavailable. Retrying automatically." }
@@ -215,7 +254,7 @@ final class DJIMic {
         }
         if !bluetoothAccess { return "Allow Bluetooth access to connect your DJI Mic Mini." }
         switch radioState {
-        case .ambiguous: return "Choose a transmitter or leave just one connected and restart listening."
+        case .ambiguous: return "Choose a transmitter or leave just one connected."
         case .poweredOff: return "The transmitter will reconnect when you turn on Bluetooth."
         case .connecting: return "Checking the transmitter’s pairing button signal."
         case .retrying: return "Keep the transmitter on. It will reconnect automatically."
@@ -383,7 +422,7 @@ final class DJIMic {
         stopDevices()
     }
 
-    private var monitoring: Bool { lifecycleActive && !suspended && !paused && !closingDevices }
+    private var monitoring: Bool { lifecycleActive && !suspended && !closingDevices }
 
     private func scheduleCheck() {
         ticker?.invalidate()
@@ -425,7 +464,22 @@ final class DJIMic {
         closingDevices = false
     }
 
+    func disconnect() {
+        guard let target = disconnectTarget, !refreshing else { return }
+        // Suppress immediate USB fallback in automatic mode as well. Only
+        // the current receiver attachment is excluded, never its next plug.
+        usbDisconnect.release(usbInventory)
+        refreshing = true
+        input.reset(pace, changedDevice: true)
+        usb.stop()
+        if target == .bluetooth { bluetooth.disconnect() }
+        refreshing = false
+        sync()
+        refresh()
+    }
+
     func reconnect() {
+        usbDisconnect = USB.Disconnect()
         guard lifecycleActive else { return }
         stopDevices()
         bluetooth.retry()
@@ -446,7 +500,7 @@ final class DJIMic {
         } else {
             bluetooth.stop()
         }
-        if preference != .bluetooth && bluetooth.state != .live {
+        if preference != .bluetooth && bluetooth.state != .live && !usbDisconnected {
             usb.refresh(usbInventory)
         } else {
             usb.stop()
@@ -476,6 +530,7 @@ final class DJIMic {
             link = next
             onLinkChange?()
         }
+        syncBatteryReader()
         if changed || refreshAccess || !showsShortcutAccess { refreshShortcutAccess() }
         scheduleCheck()
     }
